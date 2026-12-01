@@ -39,10 +39,12 @@ inputs:
       Architectures. If unset, defaults to amd64.
   section:
     description: >-
-      Section (Optional)
+      Section for packages without one (e.g. source packages), never overrides a package's own section.
+      Also used for the keyring package, defaults to misc there.
   priority:
     description: >-
-      Priority (Optional)
+      Priority for packages without one (e.g. source packages), never overrides a package's own priority.
+      Also used for the keyring package, defaults to optional there.
   limit:
     description: >-
       How many package versions to keep.
@@ -126,6 +128,7 @@ runs:
         IMPORT_FROM_REPO: ${{ inputs.import-from-repo-url }}
         IMPORT_FROM_REPO_REGEX: ${{ inputs.import-from-repo-regex }}
         IMPORT_FROM_REPO_FAILURE_ALLOW: ${{ inputs.import-from-repo-failure-allow }}
+        SCAN_DIR: ${{ inputs.scan-dir }}
     - name: Create APT repo
       id: create-apt-repo
       run: ${GITHUB_ACTION_PATH}/repo.sh
@@ -140,6 +143,8 @@ runs:
         CODENAME: ${{ inputs.codename }}
         COMPONENTS: ${{ inputs.components }}
         ARCHITECTURES: ${{ inputs.architectures }}
+        SECTION: ${{ inputs.section }}
+        PRIORITY: ${{ inputs.priority }}
         LIMIT: ${{ inputs.limit }}
         SIGNING_KEY: ${{ inputs.signing-key }}
         SIGNING_KEY_PASSPHRASE: ${{ inputs.signing-key-passphrase }}

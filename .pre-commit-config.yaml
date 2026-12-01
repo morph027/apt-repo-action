@@ -22,3 +22,11 @@ repos:
     rev: v4.2.0
     hooks:
       - id: shfmt
+  - repo: local
+    hooks:
+      - id: mise-test
+        name: mise test (bats)
+        entry: mise test
+        language: system
+        pass_filenames: false
+        files: ^(.*\.(sh|bash|bats|ya?ml)|tests/bin/.*|mise\.toml|README\.md)$

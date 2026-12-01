@@ -1,0 +1,243 @@
+# shellcheck shell=bash
+# Shared helpers for the bats test suite.
+
+bats_require_minimum_version 1.5.0
+
+ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/.." && pwd)"
+export ROOT
+
+# skip the test if one of the given commands is unavailable
+require() {
+    local cmd
+    for cmd in "$@"; do
+        command -v "${cmd}" >/dev/null 2>&1 || skip "${cmd} not installed"
+    done
+}
+
+# isolated environment for every test: own gnupg home, temp dirs and GitHub env
+common_setup() {
+    # tools missing on the host: use the containerized ones via rootless podman
+    if command -v podman >/dev/null 2>&1; then
+        local tool
+        mkdir -p "${BATS_TEST_TMPDIR}/bin"
+        for tool in reprepro apt-mirror apt-get; do
+            if ! command -v "${tool}" >/dev/null 2>&1; then
+                ln -s "${ROOT}/tests/bin/container-tool" "${BATS_TEST_TMPDIR}/bin/${tool}"
+            fi
+        done
+        PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
+    fi
+    require reprepro gpg gpgconf dpkg-deb envsubst nfpm
+
+    # non-default GNUPGHOME gets its own agent socket, never touches the user's agent/keyring
+    export GNUPGHOME="${BATS_TEST_TMPDIR}/gnupg"
+    install -d -m 700 "${GNUPGHOME}"
+    # never pop up a pinentry, a missing passphrase has to fail
+    echo "pinentry-program $(command -v false)" >"${GNUPGHOME}/gpg-agent.conf"
+
+    # mktemp -d in repo.sh honors TMPDIR, keeps repo output inside the test dir
+    export TMPDIR="${BATS_TEST_TMPDIR}/tmp"
+    mkdir -p "${TMPDIR}"
+
+    export GITHUB_OUTPUT="${BATS_TEST_TMPDIR}/github_output"
+    : >"${GITHUB_OUTPUT}"
+    export GITHUB_REPOSITORY_OWNER="test-owner"
+    export GITHUB_SERVER_URL="https://github.com"
+    export GITHUB_REPOSITORY="test-owner/test-repo"
+
+    export REPO_NAME="testrepo"
+    export SIGNING_KEY="" SIGNING_KEY_PASSPHRASE="" ALLOW_UNSIGNED="" OVERRIDE=""
+    unset SCAN_DIR KEYRING_NAME ORIGIN SUITE LABEL CODENAME COMPONENTS ARCHITECTURES SECTION PRIORITY LIMIT MAINTAINER HOMEPAGE
+    NFPM="$(command -v nfpm)"
+    export NFPM
+
+    export SCAN_DIR="${BATS_TEST_TMPDIR}/scan"
+    mkdir -p "${SCAN_DIR}"
+    cd "${SCAN_DIR}" || return 1
+}
+
+common_teardown() {
+    gpgconf --kill all >/dev/null 2>&1 || true
+}
+
+# generate a signing key once per file: gen_key <name> [passphrase]
+# writes the armored secret key to ${BATS_FILE_TMPDIR}/<name>.asc
+gen_key() {
+    local name="$1" passphrase="${2:-}" home="${BATS_FILE_TMPDIR}/keygen-$1"
+    install -d -m 700 "${home}"
+    GNUPGHOME="${home}" gpg --batch --quiet --pinentry-mode loopback --passphrase "${passphrase}" \
+        --quick-gen-key "Test ${name} <${name}@example.invalid>" ed25519 sign never
+    GNUPGHOME="${home}" gpg --batch --quiet --pinentry-mode loopback --passphrase "${passphrase}" \
+        --armor --export-secret-keys >"${BATS_FILE_TMPDIR}/${name}.asc"
+    GNUPGHOME="${home}" gpgconf --kill all
+}
+
+# build a minimal binary package: make_deb <name> <version> <arch> [dest dir] [extra control fields]
+# extra control fields default to Section and Priority, pass "" for a package without both
+make_deb() {
+    local name="$1" version="$2" arch="$3" dest="${4:-${SCAN_DIR}}"
+    local fields="Section: misc
+Priority: optional"
+    if [[ "$#" -ge 5 ]]; then
+        fields="$5"
+    fi
+    local build="${BATS_TEST_TMPDIR}/build/${name}_${version}_${arch}"
+    mkdir -p "${build}/DEBIAN" "${build}/usr/share/doc/${name}" "${dest}"
+    {
+        cat <<EOF
+Package: ${name}
+Version: ${version}
+Architecture: ${arch}
+Maintainer: Test <test@example.invalid>
+Description: ${name} test package
+EOF
+        if [[ -n "${fields}" ]]; then
+            echo "${fields}"
+        fi
+    } >"${build}/DEBIAN/control"
+    echo "${name} ${version}" >"${build}/usr/share/doc/${name}/README"
+    dpkg-deb --root-owner-group --build "${build}" "${dest}/${name}_${version}_${arch}.deb" >/dev/null
+}
+
+# build a minimal native source package (.dsc + .tar.gz) without dpkg-source:
+# make_dsc <name> <version> [dest dir]
+# like every .dsc it carries no Section/Priority, and its debian/control has none either
+make_dsc() {
+    local name="$1" version="$2" dest="${3:-${SCAN_DIR}}"
+    local build="${BATS_TEST_TMPDIR}/build/${name}-${version}" tarball="${name}_${version}.tar.gz"
+    mkdir -p "${build}/debian/source" "${dest}"
+    printf 'Source: %s\nMaintainer: Test <test@example.invalid>\n\nPackage: %s\nArchitecture: all\nDescription: %s test package\n' \
+        "${name}" "${name}" "${name}" >"${build}/debian/control"
+    printf '%s (%s) unstable; urgency=medium\n\n  * test\n\n -- Test <test@example.invalid>  Tue, 01 Dec 2026 00:00:00 +0000\n' \
+        "${name}" "${version}" >"${build}/debian/changelog"
+    echo "3.0 (native)" >"${build}/debian/source/format"
+    tar -C "${build}/.." -czf "${dest}/${tarball}" "${name}-${version}"
+    local size md5 sha256
+    size="$(stat -c %s "${dest}/${tarball}")"
+    md5="$(md5sum "${dest}/${tarball}" | cut -d' ' -f1)"
+    sha256="$(sha256sum "${dest}/${tarball}" | cut -d' ' -f1)"
+    cat >"${dest}/${name}_${version}.dsc" <<EOF
+Format: 3.0 (native)
+Source: ${name}
+Binary: ${name}
+Architecture: all
+Version: ${version}
+Maintainer: Test <test@example.invalid>
+Checksums-Sha256:
+ ${sha256} ${size} ${tarball}
+Files:
+ ${md5} ${size} ${tarball}
+EOF
+}
+
+# value of a key from GITHUB_OUTPUT
+gh_output() {
+    grep "^$1=" "${GITHUB_OUTPUT}" | tail -n1 | cut -d= -f2-
+}
+
+# repo output dir of the last repo.sh run
+repo_dir() {
+    gh_output dir
+}
+
+# use the reprepro state (.repo) of the last repo.sh run as scan-dir/.repo for the next run
+reuse_state() {
+    local state
+    state="$(find "${TMPDIR}" -mindepth 2 -maxdepth 2 -type d -name .repo -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)"
+    [[ -d "${state}" ]] || {
+        echo "no reprepro state found in ${TMPDIR}"
+        return 1
+    }
+    rm -rf "${SCAN_DIR}/.repo"
+    cp -r "${state}" "${SCAN_DIR}/.repo"
+    : >"${GITHUB_OUTPUT}"
+}
+
+# private apt client root, needs no root privileges and leaves the host apt config untouched
+# (files referenced by the apt config, e.g. signed-by keys, have to live below ${APT_ROOT})
+# apt_setup <sources.list line>
+apt_setup() {
+    require apt-get
+    APT_ROOT="${BATS_TEST_TMPDIR}/apt"
+    mkdir -p "${APT_ROOT}"/etc/apt/{trusted.gpg.d,sources.list.d,preferences.d,apt.conf.d} \
+        "${APT_ROOT}"/var/lib/apt/lists/partial "${APT_ROOT}"/var/cache/apt/archives/partial \
+        "${APT_ROOT}"/var/lib/dpkg "${APT_ROOT}/download"
+    : >"${APT_ROOT}/var/lib/dpkg/status"
+    echo "$1" >"${APT_ROOT}/etc/apt/sources.list"
+}
+
+# apt-get against the private root, downloads go to ${APT_ROOT}/download
+apt_client() {
+    (
+        cd "${APT_ROOT}/download" || exit 1
+        apt-get -q \
+            -o Dir="${APT_ROOT}" \
+            -o Dir::State::status="${APT_ROOT}/var/lib/dpkg/status" \
+            -o Debug::NoLocking=1 \
+            -o APT::Sandbox::User="$(id -un)" \
+            -o APT::Architecture=amd64 \
+            -o APT::Update::Error-Mode=any \
+            "$@"
+    )
+}
+
+# verify InRelease and Release.gpg of a distribution against an armored or binary public key
+# verify_signature <repo dir> <codename> <key file>
+verify_signature() {
+    local dir="$1" codename="$2" key="$3" keyring="${BATS_TEST_TMPDIR}/verify-keyring.gpg"
+    gpg --dearmor <"${key}" >"${keyring}" 2>/dev/null || cp "${key}" "${keyring}"
+    gpgv --keyring "${keyring}" "${dir}/dists/${codename}/InRelease"
+    gpgv --keyring "${keyring}" "${dir}/dists/${codename}/Release.gpg" "${dir}/dists/${codename}/Release"
+}
+
+# assert that a package is listed in a Packages index: assert_package <Packages file> <name> [version]
+assert_package() {
+    grep -q "^Package: $2$" "$1" || {
+        echo "package $2 not found in $1"
+        return 1
+    }
+    if [[ -n "${3:-}" ]]; then
+        grep -A10 "^Package: $2$" "$1" | grep -q "^Version: $3$" || {
+            echo "package $2 version $3 not found in $1"
+            return 1
+        }
+    fi
+}
+
+refute_package() {
+    if grep -q "^Package: $2$" "$1" 2>/dev/null; then
+        echo "package $2 unexpectedly found in $1"
+        return 1
+    fi
+}
+
+# refute_package_version <Packages file> <name> <version>
+refute_package_version() {
+    if grep -A10 "^Package: $2$" "$1" 2>/dev/null | grep -q "^Version: $3$"; then
+        echo "package $2 version $3 unexpectedly found in $1"
+        return 1
+    fi
+}
+
+# serve a directory via http in the background: serve_dir <dir>, sets HTTP_PORT
+serve_dir() {
+    require python3 curl
+    HTTP_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    export HTTP_PORT
+    # close fd 3, otherwise bats waits for the background process
+    python3 -m http.server --bind 127.0.0.1 --directory "$1" "${HTTP_PORT}" >"${BATS_TEST_TMPDIR}/http.log" 2>&1 3>&- &
+    echo "$!" >"${BATS_TEST_TMPDIR}/http.pid"
+    local _
+    for _ in $(seq 50); do
+        curl -fs -o /dev/null "http://127.0.0.1:${HTTP_PORT}/" && return 0
+        sleep 0.1
+    done
+    echo "http server did not start"
+    return 1
+}
+
+stop_server() {
+    if [[ -f "${BATS_TEST_TMPDIR}/http.pid" ]]; then
+        kill "$(cat "${BATS_TEST_TMPDIR}/http.pid")" 2>/dev/null || true
+    fi
+}

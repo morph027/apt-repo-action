@@ -18,13 +18,30 @@ label="${LABEL:-${repo_name}}"
 codename="${CODENAME:-${repo_name}}"
 components="${COMPONENTS:-main}"
 architectures="${ARCHITECTURES:-amd64}"
+# fallbacks for packages without Section/Priority (reprepro refuses those)
+section="${SECTION:-}"
+priority="${PRIORITY:-}"
 limit="${LIMIT:-0}"
 maintainer="${MAINTAINER:-apt-repo-action@${GITHUB_REPOSITORY_OWNER}}"
 homepage="${HOMEPAGE:-${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}}"
 # shellcheck disable=SC2153
 override="${OVERRIDE}"
-reprepro_basedir="reprepro -b ${tmpdir}/.repo/${repo_name}"
-reprepro="${reprepro_basedir} -C ${components}"
+nfpm="${NFPM:-/tmp/nfpm}"
+# multiple components are declared in the distribution, packages are added to the first one
+read -r -a components_list <<<"${components}"
+if [[ "${#components_list[@]}" -eq 0 ]]; then
+    components_list=(main)
+fi
+components="${components_list[*]}"
+component="${components_list[0]}"
+# arrays, so paths with spaces survive
+reprepro_basedir=(reprepro -b "${tmpdir}/.repo/${repo_name}")
+reprepro=("${reprepro_basedir[@]}" -C "${component}")
+
+if [[ ! -d "${scan_dir}" ]]; then
+    echo "::error title=Missing scan-dir::scan-dir ${scan_dir} does not exist."
+    exit 1
+fi
 
 signing_enabled=""
 fingerprints=()
@@ -44,8 +61,9 @@ fi
 
 if [[ -n "${signing_enabled}" ]]; then
     # import signing key, create keyring package
-    install -d -m 700 ~/.gnupg/
-    echo "allow-preset-passphrase" >>~/.gnupg/gpg-agent.conf
+    gnupg_home="${GNUPGHOME:-${HOME}/.gnupg}"
+    install -d -m 700 "${gnupg_home}"
+    echo "allow-preset-passphrase" >>"${gnupg_home}/gpg-agent.conf"
     gpg --batch --import <<<"${SIGNING_KEY}" 2>&1 | tee /tmp/gpg.log
     mapfile -t fingerprints < <(grep -o "key [0-9A-Z]*:" /tmp/gpg.log | sort -u | grep -o "[0-9A-Z]*" | tail -n1)
     if [[ "${#fingerprints[@]}" -eq 0 ]]; then
@@ -54,10 +72,13 @@ if [[ -n "${signing_enabled}" ]]; then
     fi
     keyring_epoch=0
     keyring_files=()
+    # build the keyring package outside of scan-dir, it is added to the repo explicitly
+    keyring_dir="${tmpdir}/keyring"
+    mkdir -p "${keyring_dir}"
     for fingerprint in "${fingerprints[@]}"; do
         keygrip="$(gpg --list-secret-keys --with-keygrip "${fingerprint}" | grep -m1 'Keygrip =' | grep -Eo "[0-9A-Z]{40}")"
         if [[ -n "${SIGNING_KEY_PASSPHRASE}" ]]; then
-            /usr/lib/gnupg2/gpg-preset-passphrase --verbose --preset --passphrase "${SIGNING_KEY_PASSPHRASE}" "${keygrip}"
+            "$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase" --verbose --preset --passphrase "${SIGNING_KEY_PASSPHRASE}" "${keygrip}"
         fi
         IFS=':' read -r -a pub < <(gpg --list-keys --with-colons "${fingerprint}" | grep pub --color=never)
         creation_date="${pub[5]}"
@@ -65,7 +86,7 @@ if [[ -n "${signing_enabled}" ]]; then
         if [[ "${creation_date}" -gt "${keyring_epoch}" ]]; then
             keyring_epoch="${creation_date}"
         fi
-        gpg --export "${fingerprint}" >"${keyring_name}-${creation_date}.gpg"
+        gpg --export "${fingerprint}" >"${keyring_dir}/${keyring_name}-${creation_date}.gpg"
         keyring_files+=("${keyring_name}-${creation_date}.gpg")
     done
     # epoch prefix 1: keeps upgrades working from the former (unix timestamp) versions
@@ -83,13 +104,17 @@ if [[ -n "${signing_enabled}" ]]; then
         KEYRING_VERSION="${keyring_version}" \
         KEYRING_MTIME="${keyring_mtime}" \
         KEYRING_CONTENTS="[${keyring_contents}]" \
+        KEYRING_SECTION="${section:-misc}" \
+        KEYRING_PRIORITY="${priority:-optional}" \
         MAINTAINER="${maintainer}" \
         REPO_NAME="${repo_name}" \
         HOMEPAGE="${homepage}" \
-        envsubst '${KEYRING_NAME} ${KEYRING_VERSION} ${KEYRING_MTIME} ${KEYRING_CONTENTS} ${MAINTAINER} ${REPO_NAME} ${HOMEPAGE}' \
-        <"${script_dir}/keyring-nfpm.yaml" >"${tmpdir}/keyring-nfpm.yaml"
+        envsubst '${KEYRING_NAME} ${KEYRING_VERSION} ${KEYRING_MTIME} ${KEYRING_CONTENTS} ${KEYRING_SECTION} ${KEYRING_PRIORITY} ${MAINTAINER} ${REPO_NAME} ${HOMEPAGE}' \
+        <"${script_dir}/keyring-nfpm.yaml" >"${keyring_dir}/keyring-nfpm.yaml"
 
-    /tmp/nfpm package --config "${tmpdir}/keyring-nfpm.yaml" --packager deb
+    # contents src paths are relative to the keyring dir
+    (cd "${keyring_dir}" && "${nfpm}" package --config keyring-nfpm.yaml --packager deb --target "${keyring_dir}/")
+    keyring_debs=("${keyring_dir}"/*.deb)
 fi
 
 if [ -d "${scan_dir}/.repo" ]; then
@@ -124,9 +149,12 @@ else
 fi
 
 for dist_conf in "${dist_confs[@]}"; do
-    if ! grep -q "^Components:.*${components}" "${dist_conf}"; then
-        sed -i "s,^Components: \(.*\),Components: \1 ${components}, " "${dist_conf}"
-    fi
+    # append missing components (whole words, "main" must not match "mainline")
+    for c in "${components_list[@]}"; do
+        if ! grep -Eq "^Components:(.*[[:space:]])?${c}([[:space:]]|$)" "${dist_conf}"; then
+            sed -i "s,^Components: \(.*\),Components: \1 ${c}," "${dist_conf}"
+        fi
+    done
 done
 
 # export key, configure reprepro (sign w/ multiple keys)
@@ -165,13 +193,19 @@ else
     done
     rm -f "${tmpdir}/.repo/gpg.key"
 fi
-mkdir -p "${scan_dir}/build-${codename}-dummy-dir-for-find-to-succeed"
 
-# add packages
-mapfile -t packages < <(find "${scan_dir}" -type f -regex '^.*\.\(deb\|dsc\)')
+# add packages, the freshly built keyring package first
+mapfile -t packages < <(find "${scan_dir}" -type f -regex '^.*\.\(deb\|dsc\)' | sort)
+if [[ -n "${signing_enabled}" ]]; then
+    packages=("${keyring_debs[@]}" "${packages[@]}")
+fi
 
 includedebs=()
+includedebs_s=()
+includedebs_p=()
+includedebs_sp=()
 includedscs=()
+declare -A seen_packages=()
 
 for package in "${packages[@]}"; do
     if [ "${package##*.}" == "dsc" ]; then
@@ -189,7 +223,7 @@ for package in "${packages[@]}"; do
         printf "\e[0;33mSkipping keyring package %s (repository is unsigned)\e[0m\n" "${package##*/}"
         continue
     fi
-    printf "\e[1;36m[%s %s] Checking for package %s %s (%s) in current repo cache ...\e[0m " "${codename}" "${components}" "${package_name}" "${package_version}" "${package_arch}"
+    printf "\e[1;36m[%s %s] Checking for package %s %s (%s) in current repo cache ...\e[0m " "${codename}" "${component}" "${package_name}" "${package_version}" "${package_arch}"
     case "${package_arch}" in
     "all")
         # shellcheck disable=SC2016
@@ -200,49 +234,87 @@ for package in "${packages[@]}"; do
         filter='Package (=='"${package_name}"'), $Version (=='"${package_version}"'), $Architecture (=='"${package_arch}"')'
         ;;
     esac
-    if [ -d "${CI_PROJECT_DIR}/.repo/${repo_name}/db" ]; then
-        if $reprepro listfilter "${codename}" "${filter}" | grep -q '.*'; then
+    # skip packages already present in an existing repo db (copied from scan-dir/.repo)
+    if [ -d "${tmpdir}/.repo/${repo_name}/db" ]; then
+        if "${reprepro[@]}" listfilter "${codename}" "${filter}" | grep -q '.*'; then
             printf "\e[0;32mOK\e[0m\n"
             continue
         fi
     fi
-    if grep -q "${package##*/}" <<<"${includedebs[@]}"; then
+    # same package found multiple times (e.g. in several dirs)
+    package_key="${package_name} ${package_version} ${package_arch}"
+    if [[ -n "${seen_packages[${package_key}]:-}" ]]; then
         printf "\e[0;32mOK\e[0m\n"
         continue
     fi
+    seen_packages["${package_key}"]=1
     printf "\e\033[0;38;5;166mAdding\e[0m\n"
     if [ "${package##*.}" == "dsc" ]; then
         includedscs+=("${package}")
-    else
-        includedebs+=("${package}")
+        continue
     fi
+    # section/priority inputs only fill fields missing in the package, they never override existing values
+    fallback=""
+    if [[ -n "${section}" && -z "$(dpkg -f "${package}" Section)" ]]; then
+        fallback+="S"
+    fi
+    if [[ -n "${priority}" && -z "$(dpkg -f "${package}" Priority)" ]]; then
+        fallback+="P"
+    fi
+    case "${fallback}" in
+    S) includedebs_s+=("${package}") ;;
+    P) includedebs_p+=("${package}") ;;
+    SP) includedebs_sp+=("${package}") ;;
+    *) includedebs+=("${package}") ;;
+    esac
 done
 
-# shellcheck disable=SC2128
-if [ -n "${includedebs}" ]; then
-    $reprepro \
-        -vvv \
-        includedeb \
-        "${codename}" \
-        "${includedebs[@]}"
+# includedeb <reprepro options...> -- <packages...>
+includedeb() {
+    local options=()
+    while [[ "$1" != "--" ]]; do
+        options+=("$1")
+        shift
+    done
+    shift
+    if [[ "$#" -gt 0 ]]; then
+        "${reprepro[@]}" "${options[@]}" -vvv includedeb "${codename}" "$@"
+    fi
+}
+includedeb -- "${includedebs[@]}"
+includedeb -S "${section}" -- "${includedebs_s[@]}"
+includedeb -P "${priority}" -- "${includedebs_p[@]}"
+includedeb -S "${section}" -P "${priority}" -- "${includedebs_sp[@]}"
+
+# .dsc files never contain section/priority, reprepro can only guess them from the sources
+dsc_options=()
+if [[ -n "${section}" ]]; then
+    dsc_options+=(-S "${section}")
+fi
+if [[ -n "${priority}" ]]; then
+    dsc_options+=(-P "${priority}")
 fi
 for includedsc in "${includedscs[@]}"; do
-    $reprepro \
+    "${reprepro[@]}" \
+        "${dsc_options[@]}" \
         -vvv \
         includedsc \
         "${codename}" \
         "${includedsc}"
 done
 
-if ! $reprepro_basedir -v checkpool fast |& tee /tmp/missing; then
+checkpool_status=0
+"${reprepro_basedir[@]}" -v checkpool fast >/tmp/missing 2>&1 || checkpool_status=$?
+cat /tmp/missing
+if [[ "${checkpool_status}" -ne 0 ]]; then
     printf "\e[0;36mStarting repo cache cleanup ...\e[0m\n"
-    mapfile -t missingfiles < <(grep "Missing file" /tmp/log | grep --color=never -o "/.*\.deb")
+    mapfile -t missingfiles < <(grep "Missing file" /tmp/missing | grep --color=never -o "/.*\.deb")
     for missingfile in "${missingfiles[@]}"; do
         missingfile="${missingfile##*/}"
         name="$(cut -d'_' -f 1 <<<"${missingfile}")"
         version="$(cut -d'_' -f 2 <<<"${missingfile}")"
         echo "cleanup missing file ${missingfile} from repo"
-        $reprepro \
+        "${reprepro[@]}" \
             -v \
             remove \
             "${codename}" \
@@ -252,16 +324,18 @@ fi
 
 if [[ -z "${signing_enabled}" ]]; then
     # drop keyring package left over from a previously signed repo
-    if $reprepro_basedir listfilter "${codename}" "Package (== ${keyring_name})" | grep -q '.*'; then
+    if "${reprepro_basedir[@]}" listfilter "${codename}" "Package (== ${keyring_name})" | grep -q '.*'; then
         echo "::warning title=Keyring package removed::Removed ${keyring_name} from the repository because it is unsigned."
-        $reprepro_basedir -v remove "${codename}" "${keyring_name}"
+        "${reprepro_basedir[@]}" -v remove "${codename}" "${keyring_name}"
     fi
 fi
 
 # always (re-)export, so a changed SignWith (signed <-> unsigned) is applied even if no packages changed.
 # reprepro writes InRelease/Release.gpg when signing and deletes stale ones otherwise.
-$reprepro_basedir -v export
+"${reprepro_basedir[@]}" -v export
 
+# pool is missing for an empty repo
+mkdir -p "${tmpdir}/.repo/${repo_name}/pool"
 cp -rv "${tmpdir}/.repo/${repo_name}"/{dists,pool} "${repodir}"/
 if [[ -n "${signing_enabled}" ]]; then
     cp -v "${tmpdir}/.repo/gpg.key" "${repodir}"/

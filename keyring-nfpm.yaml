@@ -7,6 +7,8 @@ version: ${KEYRING_VERSION}
 version_schema: none
 maintainer: ${MAINTAINER}
 description: ${REPO_NAME} keyring
+section: ${KEYRING_SECTION}
+priority: ${KEYRING_PRIORITY}
 homepage: ${HOMEPAGE}
 # RFC3339 timestamp of the newest key's creation date
 mtime: ${KEYRING_MTIME}

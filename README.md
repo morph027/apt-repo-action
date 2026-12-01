@@ -16,6 +16,8 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | `codename` | `false` | `${{ inputs.repo-name }}` | [Codename](https://wiki.debian.org/DebianRepository/Format#Codename) |
 | `components` | `false` | `main` | [Components](https://wiki.debian.org/DebianRepository/Format#Components) |
 | `architectures` | `false` | `amd64` | [Architectures](https://wiki.debian.org/DebianRepository/Format#Architectures) |
+| `section` | `false` | `n/a` | [Section](https://www.debian.org/doc/debian-policy/ch-archive.html#sections) for packages without one (reprepro refuses those, `.dsc` files never have one). Never overrides a package's own section or an already published package. Also used for the keyring package (default `misc`). |
+| `priority` | `false` | `n/a` | [Priority](https://www.debian.org/doc/debian-policy/ch-archive.html#priorities) for packages without one, same rules as `section`. Keyring package default `optional`. |
 | `limit` | `false` | `0` | How many package versions to keep (0 = unlimited). |
 | `signing-key` | `false`* | `n/a` | **Recommended.** Private gpg key for signing. *Required unless `allow-unsigned` is `true`. Please use secrets! |
 | `signing-key-passphrase` | `false` | `n/a` | Passphrase for `signing-key` (if the key is protected). Please use secrets! |
@@ -45,6 +47,20 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 Switching an existing repo between signed and unsigned is handled automatically: `SignWith` is added or removed
 in the reprepro config, the repo is re-exported, and `gpg.key` and the keyring package are dropped when unsigned.
 Clients have to update their APT source accordingly.
+
+## Development
+
+Tests use [bats-core](https://github.com/bats-core/bats-core), all tools are pinned in `mise.toml`.
+
+```bash
+mise install
+# needs gnupg, dpkg-deb, envsubst, python3, curl
+mise run test
+```
+
+`reprepro`, `apt-mirror` and `apt-get` missing on the host are taken from `tests/bin/container-tool`, which runs them from
+`registry.gitlab.com/packaging/utils` in rootless podman (signing uses the host gpg-agent).
+Tests whose system dependencies are missing are skipped.
 
 ## Usage Example
 

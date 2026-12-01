@@ -1,0 +1,11 @@
+[tools]
+actionlint = "1.7.12"
+bats = "1.14.0"
+nfpm = "2.48.0"
+uv = "0.13.9"
+yamllint = "1.38.0"
+yq = "4.53.2"
+
+[tasks.test]
+description = "Run bats tests on the host (reprepro, apt-mirror and apt-get fall back to rootless podman)"
+run = "bats --print-output-on-failure tests"
