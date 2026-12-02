@@ -44,6 +44,11 @@ if [[ ! -d "${scan_dir}" ]]; then
     echo "::error title=Missing scan-dir::scan-dir ${scan_dir} does not exist."
     exit 1
 fi
+# a set but missing import dir means broken wiring, the old packages would silently drop out of the repo
+if [[ -n "${import_dir}" && ! -d "${import_dir}" ]]; then
+    echo "::error title=Missing import dir::IMPORT_DIR ${import_dir} does not exist."
+    exit 1
+fi
 
 signing_enabled=""
 fingerprints=()
@@ -85,16 +90,21 @@ if [[ -n "${signing_enabled}" ]]; then
                 "$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase" --verbose --preset "${keygrip}"
         fi
         IFS=':' read -r -a pub < <(gpg --list-keys --with-colons "${fingerprint}" | grep pub --color=never)
+        # creation date identifies the key, keeps the file name stable across key updates
         creation_date="${pub[5]}"
-        # newest key creation timestamp, used for version and reproducible mtime
-        if [[ "${creation_date}" -gt "${keyring_epoch}" ]]; then
-            keyring_epoch="${creation_date}"
+        # newest timestamp of the key material (primary key, subkeys, all signatures incl. new expiry dates
+        # and revocations), used for version and reproducible mtime: every change of the exported key bumps it
+        key_epoch="$(gpg --with-colons --list-sigs "${fingerprint}" |
+            awk -F: '$1 ~ /^(pub|sub|sig|rev)$/ && $6 + 0 > max { max = $6 + 0 } END { print max + 0 }')"
+        if [[ "${key_epoch}" -gt "${keyring_epoch}" ]]; then
+            keyring_epoch="${key_epoch}"
         fi
         gpg --export "${fingerprint}" >"${keyring_dir}/${keyring_name}-${creation_date}.gpg"
         keyring_files+=("${keyring_name}-${creation_date}.gpg")
     done
-    # epoch prefix 1: keeps upgrades working from the former (unix timestamp) versions
-    keyring_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d)"
+    # epoch prefix 1: keeps upgrades working from the former (unix timestamp) versions,
+    # the time suffix sorts after the former date-only versions and separates key updates on the same day
+    keyring_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
     keyring_mtime="$(date -u -d "@${keyring_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
 
     keyring_contents=""
@@ -232,12 +242,14 @@ override_file() {
             END { flush() }
         ' "${dist_conf}")"
         if [[ -n "${file}" ]]; then
-            # path prefixes like reprepro: +b/ basedir, +c/ confdir, ~/ home, otherwise relative to confdir
+            # path prefixes like reprepro: +b/ basedir, +o/ outdir (= basedir), +c/ confdir, ~/ home,
+            # ./ working directory, otherwise relative to confdir
             case "${file}" in
             /*) ;;
-            +b/*) file="${tmpdir}/.repo/${repo_name}/${file#+b/}" ;;
+            +b/* | +o/*) file="${tmpdir}/.repo/${repo_name}/${file#+?/}" ;;
             +c/*) file="${conf_dir}/${file#+c/}" ;;
             \~/*) file="${HOME}/${file#\~/}" ;;
+            ./*) file="${PWD}/${file#./}" ;;
             *) file="${conf_dir}/${file}" ;;
             esac
             echo "${file}"
@@ -246,6 +258,17 @@ override_file() {
     done
 }
 deb_override="$(override_file DebOverride)"
+
+# reprepro only honours "Section"/"Priority" in override files, other spellings are likely typos
+warn_override_case() {
+    local file="$1" line
+    [[ -n "${file}" && -f "${file}" ]] || return 0
+    while read -r line; do
+        echo "::warning title=Override field ignored::${file##*/.repo/}:${line} is ignored by reprepro for the section/priority, use Section or Priority."
+    done < <(awk 'tolower($2) ~ /^(section|priority)$/ && $2 !~ /^(Section|Priority)$/ { print NR ": " $0 }' "${file}")
+}
+warn_override_case "${deb_override}"
+warn_override_case "$(override_file DscOverride)"
 
 # does the override file set this field for the package? override_has_field <file> <package> <Section|Priority>
 # like reprepro: explicit package entries win, otherwise the first matching pattern applies.
@@ -277,6 +300,16 @@ override_has_field() {
 # needs_fallback <Section|Priority> <input value> <current value> <override file> <package name>
 needs_fallback() {
     [[ -n "$2" && -z "$3" ]] && ! override_has_field "$4" "$5" "$1"
+}
+
+# do two keyring packages ship the same keys? same_keyring_keys <deb> <deb>
+same_keyring_keys() {
+    local a="${tmpdir}/keyring-compare/a" b="${tmpdir}/keyring-compare/b"
+    rm -rf "${tmpdir}/keyring-compare"
+    mkdir -p "${a}" "${b}"
+    dpkg-deb -x "$1" "${a}"
+    dpkg-deb -x "$2" "${b}"
+    diff -r "${a}/etc/apt/trusted.gpg.d" "${b}/etc/apt/trusted.gpg.d" >/dev/null 2>&1
 }
 
 includedebs=()
@@ -325,9 +358,9 @@ for package in "${packages[@]}"; do
     if [[ -n "${seen_packages[${package_key}]:-}" ]]; then
         printf "\e[0;32mOK\e[0m\n"
         if ! cmp -s "${seen_packages[${package_key}]}" "${package}"; then
-            if [[ "${package_name}" == "${keyring_name}" ]]; then
-                # expected after changing maintainer/homepage/section/priority or a new nfpm version
-                echo "::notice title=Keyring package kept::The rebuilt ${package##*/} differs from the published one with the same version, keeping the published one. A changed key gets a new version."
+            if [[ "${package_name}" == "${keyring_name}" ]] && same_keyring_keys "${seen_packages[${package_key}]}" "${package}"; then
+                # same keys, only metadata differs (maintainer, homepage, section, priority, nfpm version)
+                echo "::notice title=Keyring package kept::The rebuilt ${package##*/} only differs in package metadata from the published one with the same version, keeping the published one. Metadata changes are published with the next key update."
             else
                 echo "::warning title=Package not replaced::${package##*/} differs from ${seen_packages[${package_key}]##*/} with the same name, version and architecture, keeping ${seen_packages[${package_key}]}. Bump the version to publish a changed package."
             fi

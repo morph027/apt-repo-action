@@ -1,7 +1,7 @@
 [tools]
 actionlint = "1.7.12"
 bats = "1.14.0"
-nfpm = "2.48.0"
+nfpm = "2.49.0"
 uv = "0.13.9"
 yamllint = "1.38.0"
 yq = "4.53.2"

@@ -158,10 +158,16 @@ jobs:
 Due to current cache limitations ([A cache today is immutable and cannot be updated](https://github.com/actions/cache/blob/main/tips-and-workarounds.md#update-a-cache)), we can't store the
 reprepro database between workflow runs. To keep the current packages, you can set `import-from-repo-url` which will trigger an `apt-mirror` process on the existing repo before re-building the repo.
 
-Imported packages are kept in a fresh temporary directory (below `${RUNNER_TEMP}`), `scan-dir` is not touched. If a package with the same
-name, version and architecture is both imported and found in `scan-dir`, the published (imported) one is kept and a warning is shown,
-so published pool files never change under the same name. Bump the version to publish a changed package. For the keyring package
-this is only a notice, a changed `maintainer`, `homepage`, `section` or `priority` takes effect with the next key change.
+Imported packages are kept in a fresh temporary directory (below `${RUNNER_TEMP}`), `scan-dir` is not touched. apt-mirror runs in a
+temporary directory too, which is removed afterwards. To keep and reuse a mirror instead, set the `APT_MIRROR_BASE_PATH` environment
+variable.
+
+If a package with the same name, version and architecture is both imported and found in `scan-dir`, the published (imported) one is
+kept and a warning is shown, so published pool files never change under the same name. Bump the version to publish a changed package.
+
+The keyring package version is derived from the newest timestamp of the signing key material, so every key change (new expiry date,
+new subkey, new signature, revocation) publishes a new version. If only package metadata differs (`maintainer`, `homepage`, `section`,
+`priority` or the nfpm version), the published keyring package is kept with a notice, those changes are published with the next key update.
 
 ```yaml
 ...

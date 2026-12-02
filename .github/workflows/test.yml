@@ -4,7 +4,10 @@ name: Test
 
 # yamllint disable-line rule:truthy
 on:
+  # pull requests are covered by pull_request, avoid running twice for PR branches
   push:
+    branches:
+      - main
   pull_request:
 
 permissions:

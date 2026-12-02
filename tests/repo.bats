@@ -172,7 +172,7 @@ EOF
     deb="$(find "${dir}/pool" -name 'testrepo-keyring_*_all.deb')"
     [[ -f "${deb}" ]]
     [[ "$(dpkg-deb -f "${deb}" Package)" == "testrepo-keyring" ]]
-    [[ "$(dpkg-deb -f "${deb}" Version)" =~ ^1:[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+    [[ "$(dpkg-deb -f "${deb}" Version)" =~ ^1:[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]{6}$ ]]
     [[ "$(dpkg-deb -f "${deb}" Maintainer)" == "apt-repo-action@test-owner" ]]
     [[ "$(dpkg-deb -f "${deb}" Homepage)" == "https://github.com/test-owner/test-repo" ]]
 
@@ -781,13 +781,16 @@ Priority: important"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "utils" ]]
     [[ "$(stanza_field "${packages}" bare Priority)" == "extra" ]]
+    # likely typos are reported
+    [[ "${output}" == *"::warning title=Override field ignored::"*"1: bare section games"* ]]
+    [[ "${output}" == *"::warning title=Override field ignored::"*"2: bare PRIORITY important"* ]]
 }
 
-@test "section/priority respect override files referenced with +b/, +c/ and ~/" {
+@test "section/priority respect override files referenced with +b/, +o/, +c/, ./ and ~/" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
     mkdir -p "${SCAN_DIR}/.repo/testrepo/conf/distributions" "${SCAN_DIR}/.repo/testrepo/overrides" \
-        "${SCAN_DIR}/.repo/testrepo/conf/ov"
-    local codename prefix codenames=(one two)
+        "${SCAN_DIR}/.repo/testrepo/conf/ov" "${SCAN_DIR}/.repo/testrepo/outdir-ov" "${SCAN_DIR}/ovwd"
+    local codename prefix codenames=(one two four five)
     # ~/ only with a native reprepro: the containerized one has its own home,
     # and a changed HOME would move the rootless podman image store into the test dir
     if [[ "$(command -v reprepro)" != "${BATS_TEST_TMPDIR}/bin/reprepro" ]]; then
@@ -800,13 +803,18 @@ Priority: important"
         one) prefix="+b/overrides" ;;
         two) prefix="+c/ov" ;;
         three) prefix="~" ;;
+        four) prefix="+o/outdir-ov" ;;
+        # relative to the working directory, which is scan-dir here
+        five) prefix="./ovwd" ;;
         esac
         printf 'Codename: %s\nComponents: main\nArchitectures: amd64\nDebOverride: %s/override.%s\n' "${codename}" "${prefix}" "${codename}" \
             >"${SCAN_DIR}/.repo/testrepo/conf/distributions/${codename}.conf"
     done
     printf 'bare Section games\nbare Priority important\n' | tee \
         "${SCAN_DIR}/.repo/testrepo/overrides/override.one" \
-        "${SCAN_DIR}/.repo/testrepo/conf/ov/override.two" >/dev/null
+        "${SCAN_DIR}/.repo/testrepo/conf/ov/override.two" \
+        "${SCAN_DIR}/.repo/testrepo/outdir-ov/override.four" \
+        "${SCAN_DIR}/ovwd/override.five" >/dev/null
     if [[ " ${codenames[*]} " == *" three "* ]]; then
         cp "${SCAN_DIR}/.repo/testrepo/overrides/override.one" "${HOME}/override.three"
     fi
@@ -853,4 +861,82 @@ Priority: important"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello
     refute_package "${packages}" stale
+}
+
+# --- keyring version ----------------------------------------------------------------
+
+# run repo.sh with a fresh gnupg home and output, keyring_deb then points to the published keyring package
+run_signed() {
+    export GNUPGHOME="${BATS_TEST_TMPDIR}/gnupg-$1"
+    install -d -m 700 "${GNUPGHOME}"
+    echo "pinentry-program $(command -v false)" >"${GNUPGHOME}/gpg-agent.conf"
+    : >"${GITHUB_OUTPUT}"
+    run -0 "${ROOT}/repo.sh"
+    gpgconf --kill all
+    keyring_deb="$(find "$(repo_dir)/pool" -name 'testrepo-keyring_*_all.deb' | LC_ALL=C sort | tail -n1)"
+}
+
+@test "keyring version follows key updates (new expiry date, new subkey)" {
+    # 2020-01-01 00:00:00, 2021-06-01 12:00:00, 2022-03-01 08:09:10 UTC
+    dated_gpg key 1577836800 --quick-gen-key "Dated <dated@example.invalid>" ed25519 sign 20y
+    fpr="$(dated_key key fingerprint)"
+    local step versions=()
+    for step in initial expiry subkey; do
+        case "${step}" in
+        expiry) dated_gpg key 1622548800 --quick-set-expire "${fpr}" 0 ;;
+        subkey) dated_gpg key 1646122150 --quick-add-key "${fpr}" ed25519 sign 0 ;;
+        esac
+        export SIGNING_KEY
+        SIGNING_KEY="$(dated_key key export-secret-keys)"
+        run_signed "${step}"
+        verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+        versions+=("$(dpkg-deb -f "${keyring_deb}" Version)")
+        # the keyring package ships the current key material, under a stable file name
+        dpkg-deb -x "${keyring_deb}" "${BATS_TEST_TMPDIR}/keyring-${step}"
+        cmp "${BATS_TEST_TMPDIR}/keyring-${step}/etc/apt/trusted.gpg.d/testrepo-keyring-1577836800.gpg" <(dated_key key export)
+    done
+    [[ "${versions[0]}" == "1:2020-01-01.000000" ]]
+    [[ "${versions[1]}" == "1:2021-06-01.120000" ]]
+    [[ "${versions[2]}" == "1:2022-03-01.080910" ]]
+    dpkg --compare-versions "${versions[1]}" gt "1:2020-01-01"
+}
+
+# imported keyring package derived from the freshly built one: same_version_keyring <metadata|keys>
+same_version_keyring() {
+    local built src="${BATS_TEST_TMPDIR}/same-version-keyring"
+    built="$(find "${TMPDIR}" -path '*/keyring/testrepo-keyring_*.deb' | head -n1)"
+    rm -rf "${src}"
+    dpkg-deb -R "${built}" "${src}"
+    case "$1" in
+    metadata) sed -i 's/^Maintainer: .*/Maintainer: Someone Else <else@example.invalid>/' "${src}/DEBIAN/control" ;;
+    keys) cat "${BATS_FILE_TMPDIR}/plain.asc" >>"${src}"/etc/apt/trusted.gpg.d/*.gpg ;;
+    esac
+    export IMPORT_DIR="${BATS_TEST_TMPDIR}/import"
+    mkdir -p "${IMPORT_DIR}"
+    dpkg-deb --root-owner-group --build "${src}" "${IMPORT_DIR}/${built##*/}" >/dev/null
+}
+
+@test "keeps a published keyring package differing only in metadata, with a notice" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    same_version_keyring metadata
+    run_signed second
+    [[ "${output}" == *"::notice title=Keyring package kept::"* ]]
+    [[ "${output}" != *"Package not replaced"* ]]
+    cmp "${IMPORT_DIR}"/testrepo-keyring_*.deb "${keyring_deb}"
+}
+
+@test "warns about a published keyring package with different keys at the same version" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    same_version_keyring keys
+    run_signed second
+    [[ "${output}" == *"::warning title=Package not replaced::testrepo-keyring_"* ]]
+    [[ "${output}" != *"Keyring package kept"* ]]
+}
+
+@test "fails with a set but missing IMPORT_DIR" {
+    export ALLOW_UNSIGNED="true" IMPORT_DIR="${BATS_TEST_TMPDIR}/does-not-exist"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Missing import dir::"* ]]
 }

@@ -69,6 +69,25 @@ action_inputs() {
     diff <(action_inputs) <(table_names Inputs)
 }
 
+@test "import dir output of import.sh is wired to repo.sh" {
+    require yq
+    # the step running import.sh, its dir output feeds IMPORT_DIR of the step running repo.sh
+    import_id="$(yq -r '.runs.steps[] | select(.run // "" | test("/import\.sh$")) | .id' action.yml)"
+    [[ "${import_id}" == "import-from-apt-repo" ]]
+    [[ "$(yq -r '.runs.steps[] | select(.run // "" | test("/repo\.sh$")) | .env.IMPORT_DIR' action.yml)" == "\${{ steps.${import_id}.outputs.dir }}" ]]
+    # shellcheck disable=SC2016
+    grep -q 'echo "dir=${import_dir}" >>"${GITHUB_OUTPUT}"' import.sh
+    # shellcheck disable=SC2016
+    grep -q 'import_dir="${IMPORT_DIR:-}"' repo.sh
+}
+
+@test "action installs the nfpm version the tests use" {
+    require yq
+    mise_version="$(sed -n 's/^nfpm = "\(.*\)"$/\1/p' mise.toml)"
+    [[ -n "${mise_version}" ]]
+    [[ "$(yq -r '.runs.steps[] | select(.with.repository == "goreleaser/nfpm") | .with.tag' action.yml)" == "v${mise_version}" ]]
+}
+
 @test "README documents exactly the outputs, which repo.sh writes" {
     require yq
     mapfile -t outputs < <(yq -r '.outputs | keys | .[]' action.yml | sort)

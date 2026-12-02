@@ -128,8 +128,9 @@ runs:
       uses: robinraju/release-downloader@v1.13
       with:
         repository: goreleaser/nfpm
+        # same version as in mise.toml (tests), keeps keyring packages reproducible
+        tag: v2.49.0
         fileName: '*Linux_x86_64.tar.gz'
-        latest: true
         extract: true
         out-file-path: "/tmp/"
     - name: Import from APT repo

@@ -112,17 +112,58 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     [[ -d "${IMPORT_DIR}" && -z "$(ls -A "${IMPORT_DIR}")" ]]
 }
 
-@test "uses a fresh apt-mirror base path for every run" {
+@test "uses a fresh apt-mirror base path for every run and removes it afterwards" {
     require apt-mirror python3
     unset APT_MIRROR_BASE_PATH
     port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${port}/ testrepo main" IMPORT_FROM_REPO_FAILURE_ALLOW="true"
+    local paths=()
+    for _ in 1 2; do
+        run_import -0
+        paths+=("$(sed -n 's/^Mirroring into //p' <<<"${output}")")
+    done
+    [[ "${paths[0]}" == "${TMPDIR}/apt-repo-action-mirror."*/apt-mirror ]]
+    [[ "${paths[0]}" != "${paths[1]}" ]]
+    # only the (empty) import dirs are left
+    [[ -z "$(find "${TMPDIR}" -maxdepth 1 -name 'apt-repo-action-mirror.*')" ]]
+}
+
+@test "keeps a given apt-mirror base path" {
+    require apt-mirror
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run_import -0
+    [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
+    [[ -n "$(find "${APT_MIRROR_BASE_PATH}/mirror" -name 'hello_1.0_amd64.deb')" ]]
+}
+
+@test "publishes a new keyring version after a key update, the old one stays installable" {
+    require apt-mirror
+    # 2020-01-01 00:00:00 and 2021-06-01 12:00:00 UTC
+    dated_gpg key 1577836800 --quick-gen-key "Dated <dated@example.invalid>" ed25519 sign 20y
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_key key export-secret-keys)"
+    serve_source_repo
+    gpgconf --kill all
+
+    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run_import -0
-    mapfile -t lists < <(find "${TMPDIR}" -maxdepth 2 -path '*/apt-repo-action-mirror.*/mirror.list')
-    [[ "${#lists[@]}" -eq 2 ]]
-    [[ "$(grep -h '^set base_path' "${lists[@]}" | sort -u | wc -l)" -eq 2 ]]
-    grep -q "^set base_path ${TMPDIR}/apt-repo-action-mirror\." "${lists[0]}"
+    dated_gpg key 1622548800 --quick-set-expire "$(dated_key key fingerprint)" 0
+    SIGNING_KEY="$(dated_key key export-secret-keys)"
+    # fresh gnupg home like a new workflow run, otherwise the old self-signature is merged in
+    export GNUPGHOME="${BATS_TEST_TMPDIR}/gnupg-rebuild"
+    install -d -m 700 "${GNUPGHOME}"
+    echo "pinentry-program $(command -v false)" >"${GNUPGHOME}/gpg-agent.conf"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Package not replaced"* && "${output}" != *"Keyring package kept"* ]]
+    dir="$(repo_dir)"
+    packages="${dir}/dists/testrepo/main/binary-amd64/Packages"
+    assert_package "${packages}" testrepo-keyring "1:2020-01-01.000000"
+    assert_package "${packages}" testrepo-keyring "1:2021-06-01.120000"
+    dpkg-deb -x "$(find "${dir}/pool" -name 'testrepo-keyring_2021-06-01.120000_all.deb')" "${BATS_TEST_TMPDIR}/new-keyring"
+    cmp "${BATS_TEST_TMPDIR}/new-keyring/etc/apt/trusted.gpg.d/testrepo-keyring-1577836800.gpg" <(dated_key key export)
+    verify_signature "${dir}" testrepo "${dir}/gpg.key"
 }
 
 @test "rebuilds a signed repo from an imported one and adds new packages" {

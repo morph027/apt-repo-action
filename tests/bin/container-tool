@@ -12,7 +12,9 @@
 set -euo pipefail
 
 tool="${0##*/}"
-image="${CONTAINER_TOOL_IMAGE:-registry.gitlab.com/packaging/utils:latest}"
+# pinned for reproducible tests, update with:
+# podman pull registry.gitlab.com/packaging/utils:latest && podman image inspect --format '{{.Digest}}' registry.gitlab.com/packaging/utils:latest
+image="${CONTAINER_TOOL_IMAGE:-registry.gitlab.com/packaging/utils@sha256:5ec05c75d277bd603aac19b26158c4cce19d1a1c8bc1ce3f4a0012008c3884cf}"
 
 args=(
     run --rm --pull=missing

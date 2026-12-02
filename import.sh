@@ -2,12 +2,13 @@
 
 set -e
 
-# everything goes into fresh temp dirs created here, nothing is reused or deleted:
+# everything goes into fresh temp dirs created here, nothing that existed before is reused or deleted:
 # - the import dir is handed to repo.sh via the dir output (IMPORT_DIR there), kept apart from scan-dir
-# - apt-mirror state and logs, unless APT_MIRROR_BASE_PATH is given explicitly
+# - apt-mirror state and logs live in a work dir, removed when done (mirror kept if APT_MIRROR_BASE_PATH is given)
 work_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 import_dir="$(mktemp -d "${work_root}/apt-repo-action-import.XXXXXX")"
 work_dir="$(mktemp -d "${work_root}/apt-repo-action-mirror.XXXXXX")"
+trap 'rm -rf "${work_dir}"' EXIT
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "dir=${import_dir}" >>"${GITHUB_OUTPUT}"
 fi
@@ -18,6 +19,7 @@ if [[ -z "${IMPORT_FROM_REPO}" ]]; then
 fi
 
 base_path="${APT_MIRROR_BASE_PATH:-${work_dir}/apt-mirror}"
+echo "Mirroring into ${base_path}"
 
 {
     echo "set base_path ${base_path}"
@@ -33,5 +35,11 @@ if grep -E -q -i 'failed|0 bytes will be downloaded' "${work_dir}/mirror.log"; t
 fi
 mapfile -t packages < <(find "${base_path}/mirror" -type f -regex "${IMPORT_FROM_REPO_REGEX:-^.*\.deb}")
 if [[ "${#packages[@]}" -gt 0 ]]; then
-    cp -v "${packages[@]}" "${import_dir}"/
+    if [[ -n "${APT_MIRROR_BASE_PATH:-}" ]]; then
+        # keep the given mirror intact
+        cp -v "${packages[@]}" "${import_dir}"/
+    else
+        # the mirror is removed afterwards, no need for a second copy
+        mv -v "${packages[@]}" "${import_dir}"/
+    fi
 fi
