@@ -52,6 +52,48 @@ fi
 
 signing_enabled=""
 fingerprints=()
+
+# newest published keyring package (imported or in an existing reprepro state), empty if none
+newest_published_keyring() {
+    local deb version newest="" newest_version="" dirs=()
+    for dir in "${import_dir}" "${scan_dir}/.repo/${repo_name}/pool"; do
+        if [[ -n "${dir}" && -d "${dir}" ]]; then
+            dirs+=("${dir}")
+        fi
+    done
+    [[ "${#dirs[@]}" -gt 0 ]] || return 0
+    while IFS= read -r -d '' deb; do
+        [[ "$(dpkg-deb -f "${deb}" Package 2>/dev/null)" == "${keyring_name}" ]] || continue
+        version="$(dpkg-deb -f "${deb}" Version)"
+        if [[ -z "${newest}" ]] || dpkg --compare-versions "${version}" gt "${newest_version}"; then
+            newest="${deb}"
+            newest_version="${version}"
+        fi
+    done < <(find "${dirs[@]}" -type f -name "${keyring_name}_*.deb" -print0)
+    echo "${newest}"
+}
+
+# does the keyring package ship exactly the key files of the dir? keyring_ships_keys <deb> <dir>
+keyring_ships_keys() {
+    local extracted
+    extracted="$(mktemp -d "${tmpdir}/keyring-compare.XXXXXX")"
+    dpkg-deb -x "$1" "${extracted}" &&
+        diff -r "${extracted}/etc/apt/trusted.gpg.d" "$2" >/dev/null 2>&1
+}
+
+# do two keyring packages ship the same keys? same_keyring_keys <deb> <deb>
+same_keyring_keys() {
+    local extracted
+    extracted="$(mktemp -d "${tmpdir}/keyring-compare.XXXXXX")"
+    dpkg-deb -x "$2" "${extracted}" &&
+        keyring_ships_keys "$1" "${extracted}/etc/apt/trusted.gpg.d"
+}
+
+# unix time of a keyring version 1:YYYY-MM-DD[.HHMMSS], fails for other formats
+keyring_version_epoch() {
+    [[ "$1" =~ ^1:([0-9]{4}-[0-9]{2}-[0-9]{2})(\.([0-9]{2})([0-9]{2})([0-9]{2}))?$ ]] || return 1
+    date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[3]:-00}:${BASH_REMATCH[4]:-00}:${BASH_REMATCH[5]:-00}" +%s
+}
 if [[ -n "${SIGNING_KEY}" ]]; then
     signing_enabled="1"
 elif [[ -n "${SIGNING_KEY_PASSPHRASE}" ]]; then
@@ -78,44 +120,87 @@ if [[ -n "${signing_enabled}" ]]; then
     } >"${GNUPGHOME}/gpg-agent.conf"
     trap 'gpgconf --kill all >/dev/null 2>&1 || true; rm -rf "${tmpdir}/gnupg"' EXIT
     gpg --batch --import <<<"${SIGNING_KEY}" 2>&1 | tee "${tmpdir}/gpg.log"
-    mapfile -t fingerprints < <(grep -o "key [0-9A-Z]*:" "${tmpdir}/gpg.log" | sort -u | grep -o "[0-9A-Z]*" | tail -n1)
+    # all imported secret keys sign the repo and go into gpg.key and the keyring package, which allows a key
+    # rotation: add the new key, keep both for a transition period, then remove the old one.
+    # oldest first, for a stable order
+    mapfile -t fingerprints < <(gpg --with-colons --list-secret-keys |
+        awk -F: '$1 == "sec" { created = $6; want = 1; next } $1 == "fpr" && want { print created, $10; want = 0 }' |
+        sort -n -k1,1 -k2,2 | cut -d' ' -f2)
     if [[ "${#fingerprints[@]}" -eq 0 ]]; then
         echo "::error title=Invalid signing-key::Could not import signing-key, see gpg output above."
         exit 1
     fi
+    for fingerprint in "${fingerprints[@]}"; do
+        IFS=':' read -r -a pub < <(gpg --list-keys --with-colons "${fingerprint}" | grep '^pub' --color=never)
+        # validity e(xpired)/r(evoked), uppercase S: key can sign (itself or a subkey)
+        if [[ "${pub[1]}" == [er] || "${pub[11]}" != *S* ]]; then
+            echo "::error title=Unusable signing key::Key ${fingerprint} is expired, revoked or cannot sign. Remove it from signing-key or extend its expiry date."
+            exit 1
+        fi
+    done
     keyring_epoch=0
     keyring_files=()
     # build the keyring package outside of scan-dir, it is added to the repo explicitly
     keyring_dir="${tmpdir}/keyring"
-    mkdir -p "${keyring_dir}"
+    mkdir -p "${keyring_dir}/trusted.gpg.d"
     for fingerprint in "${fingerprints[@]}"; do
-        keygrip="$(gpg --list-secret-keys --with-keygrip "${fingerprint}" | grep -m1 'Keygrip =' | grep -Eo "[0-9A-Z]{40}")"
         if [[ -n "${SIGNING_KEY_PASSPHRASE}" ]]; then
+            # every keygrip (primary and subkeys, signing may use a subkey), one passphrase for all keys.
             # passphrase via stdin (printf is a builtin), never as argument visible in the process list
-            printf '%s' "${SIGNING_KEY_PASSPHRASE}" |
-                "$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase" --verbose --preset "${keygrip}"
+            while read -r keygrip; do
+                printf '%s' "${SIGNING_KEY_PASSPHRASE}" |
+                    "$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase" --verbose --preset "${keygrip}"
+            done < <(gpg --with-colons --with-keygrip --list-secret-keys "${fingerprint}" | awk -F: '$1 == "grp" { print $10 }')
         fi
-        IFS=':' read -r -a pub < <(gpg --list-keys --with-colons "${fingerprint}" | grep pub --color=never)
+        IFS=':' read -r -a pub < <(gpg --list-keys --with-colons "${fingerprint}" | grep '^pub' --color=never)
         # creation date identifies the key, keeps the file name stable across key updates
         creation_date="${pub[5]}"
+        keyring_file="${keyring_name}-${creation_date}.gpg"
+        if [[ -e "${keyring_dir}/trusted.gpg.d/${keyring_file}" ]]; then
+            # two keys created in the same second
+            keyring_file="${keyring_name}-${creation_date}-${fingerprint: -16}.gpg"
+        fi
         # newest timestamp of the key material (primary key, subkeys, all signatures incl. new expiry dates
-        # and revocations), used for version and reproducible mtime: every change of the exported key bumps it
+        # and revocations), used for version and reproducible mtime: every added key material bumps it
         key_epoch="$(gpg --with-colons --list-sigs "${fingerprint}" |
             awk -F: '$1 ~ /^(pub|sub|sig|rev)$/ && $6 + 0 > max { max = $6 + 0 } END { print max + 0 }')"
         if [[ "${key_epoch}" -gt "${keyring_epoch}" ]]; then
             keyring_epoch="${key_epoch}"
         fi
-        gpg --export "${fingerprint}" >"${keyring_dir}/${keyring_name}-${creation_date}.gpg"
-        keyring_files+=("${keyring_name}-${creation_date}.gpg")
+        gpg --export "${fingerprint}" >"${keyring_dir}/trusted.gpg.d/${keyring_file}"
+        keyring_files+=("${keyring_file}")
     done
     # epoch prefix 1: keeps upgrades working from the former (unix timestamp) versions,
     # the time suffix sorts after the former date-only versions and separates key updates on the same day
     keyring_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
+
+    # never publish a lower or equal version for different keys (e.g. after removing a key or key material),
+    # and keep the version of the published keyring package if it ships the same keys
+    published_keyring="$(newest_published_keyring)"
+    if [[ -n "${published_keyring}" ]]; then
+        published_version="$(dpkg-deb -f "${published_keyring}" Version)"
+        if keyring_ships_keys "${published_keyring}" "${keyring_dir}/trusted.gpg.d"; then
+            if [[ "${published_version}" == 1:* ]]; then
+                keyring_version="${published_version#1:}"
+                # same mtime too, so an unchanged rebuild is identical to the published package
+                keyring_epoch="$(keyring_version_epoch "${published_version}" || echo "${keyring_epoch}")"
+            fi
+        elif dpkg --compare-versions "1:${keyring_version}" le "${published_version}"; then
+            if published_epoch="$(keyring_version_epoch "${published_version}")"; then
+                keyring_epoch="$((published_epoch + 1))"
+                bumped_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
+                echo "::notice title=Keyring version bumped::The keys changed, but 1:${keyring_version} would not be higher than the published ${published_version}, using 1:${bumped_version}."
+                keyring_version="${bumped_version}"
+            else
+                echo "::warning title=Keyring version not higher::The keys changed, but 1:${keyring_version} is not higher than the published ${published_version} (unknown version format), clients will not get the new keys."
+            fi
+        fi
+    fi
     keyring_mtime="$(date -u -d "@${keyring_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
 
     keyring_contents=""
     for keyring_file in "${keyring_files[@]}"; do
-        keyring_contents+="${keyring_contents:+, }{src: ${keyring_file}, dst: /etc/apt/trusted.gpg.d/}"
+        keyring_contents+="${keyring_contents:+, }{src: trusted.gpg.d/${keyring_file}, dst: /etc/apt/trusted.gpg.d/}"
     done
 
     # render nfpm config template, only substitute the listed variables
@@ -179,29 +264,35 @@ done
 
 # export key, configure reprepro (sign w/ multiple keys)
 if [[ -n "${signing_enabled}" ]]; then
-    test -f "${tmpdir}/.repo/gpg.key" || gpg --export --armor "${fingerprints[@]}" >"${tmpdir}/.repo/gpg.key"
+    # always from the current signing-key, a key rotation must reach gpg.key
+    gpg --export --armor "${fingerprints[@]}" >"${tmpdir}/.repo/gpg.key"
     for dist_conf in "${dist_confs[@]}"; do
         sed -i 's,##SIGNING_KEY_ID##,'"${fingerprints[*]}"',' "${dist_conf}"
-        # add SignWith to every distribution stanza lacking one (e.g. config created by a previous unsigned run)
-        # field names are case-insensitive for reprepro, stanzas are separated by blank lines
+        signwith_before="$(grep -i '^signwith:' "${dist_conf}" | sed 's/^[^:]*:[[:space:]]*//' | sort -u)"
+        # every distribution stanza signs with exactly the keys of signing-key (e.g. config created by a previous
+        # unsigned run, or a key rotation), field names are case-insensitive for reprepro, stanzas are
+        # separated by blank lines
         awk -v signwith="SignWith: ${fingerprints[*]}" '
             function flush() {
                 for (i = 1; i <= n; i++) print buf[i]
-                if (fields && !has_signwith) print signwith
-                n = 0; fields = 0; has_signwith = 0
+                if (fields) print signwith
+                n = 0; fields = 0
             }
             /^[[:space:]]*$/ { flush(); print; next }
+            tolower($0) ~ /^signwith:/ { next }
             {
                 buf[++n] = $0
                 if ($0 !~ /^[[:space:]#]/) fields = 1
-                if (tolower($0) ~ /^signwith:/) has_signwith = 1
             }
             END { flush() }
         ' "${dist_conf}" >"${dist_conf}.new"
-        if ! cmp -s "${dist_conf}" "${dist_conf}.new"; then
-            echo "::notice title=SignWith added::Added missing SignWith to ${dist_conf##*/.repo/}, the repository will be signed from now on."
-        fi
         mv "${dist_conf}.new" "${dist_conf}"
+        signwith_after="$(grep -i '^signwith:' "${dist_conf}" | sed 's/^[^:]*:[[:space:]]*//' | sort -u)"
+        if [[ -z "${signwith_before}" ]]; then
+            echo "::notice title=SignWith added::Added missing SignWith to ${dist_conf##*/.repo/}, the repository will be signed from now on."
+        elif [[ "${signwith_before}" != "${signwith_after}" ]]; then
+            echo "::notice title=SignWith updated::SignWith of ${dist_conf##*/.repo/} set to the keys of signing-key: ${fingerprints[*]}"
+        fi
     done
 else
     # no key to sign with: drop SignWith from existing config (case-insensitive, like reprepro) and stale public key
@@ -306,16 +397,6 @@ override_has_field() {
 # needs_fallback <Section|Priority> <input value> <current value> <override file> <package name>
 needs_fallback() {
     [[ -n "$2" && -z "$3" ]] && ! override_has_field "$4" "$5" "$1"
-}
-
-# do two keyring packages ship the same keys? same_keyring_keys <deb> <deb>
-same_keyring_keys() {
-    local a="${tmpdir}/keyring-compare/a" b="${tmpdir}/keyring-compare/b"
-    rm -rf "${tmpdir}/keyring-compare"
-    mkdir -p "${a}" "${b}"
-    dpkg-deb -x "$1" "${a}"
-    dpkg-deb -x "$2" "${b}"
-    diff -r "${a}/etc/apt/trusted.gpg.d" "${b}/etc/apt/trusted.gpg.d" >/dev/null 2>&1
 }
 
 includedebs=()

@@ -75,25 +75,37 @@ gen_key() {
     GNUPGHOME="${home}" gpgconf --kill all
 }
 
-# unprotected key with fixed timestamps (frozen faked system time), for keyring version tests
-# dated_gpg <name> <epoch> <gpg args...>, the key lives in ${BATS_TEST_TMPDIR}/dated-<name>
+# key with fixed timestamps (frozen faked system time) for keyring version tests, passphrase from
+# DATED_PASSPHRASE (default: none). dated_gpg <name> <epoch> <gpg args...>, key home ${BATS_TEST_TMPDIR}/dated-<name>
 dated_gpg() {
     local name="$1" epoch="$2" home="${BATS_TEST_TMPDIR}/dated-$1"
     shift 2
     install -d -m 700 "${home}"
-    printf '' | GNUPGHOME="${home}" gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 0 \
+    printf '%s' "${DATED_PASSPHRASE:-}" | GNUPGHOME="${home}" gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 0 \
         --faked-system-time "${epoch}!" "$@" 2>/dev/null
     GNUPGHOME="${home}" gpgconf --kill all
 }
 
-# dated_key <name> <export|export-secret-keys|fingerprint>
+# dated_key <name> <export|export-secret-keys|fingerprint|created>
 dated_key() {
     local home="${BATS_TEST_TMPDIR}/dated-$1"
     case "$2" in
     fingerprint) GNUPGHOME="${home}" gpg --with-colons --list-keys | awk -F: '/^fpr/ { print $10; exit }' ;;
+    created) GNUPGHOME="${home}" gpg --with-colons --list-keys | awk -F: '/^pub/ { print $6; exit }' ;;
     export) GNUPGHOME="${home}" gpg --export ;;
-    export-secret-keys) printf '' | GNUPGHOME="${home}" gpg --batch --pinentry-mode loopback --passphrase-fd 0 --armor --export-secret-keys ;;
+    export-secret-keys)
+        printf '%s' "${DATED_PASSPHRASE:-}" |
+            GNUPGHOME="${home}" gpg --batch --pinentry-mode loopback --passphrase-fd 0 --armor --export-secret-keys
+        ;;
     esac
+}
+
+# signing-key secret with several keys: dated_keys <name>...
+dated_keys() {
+    local name
+    for name in "$@"; do
+        dated_key "${name}" export-secret-keys
+    done
 }
 
 # build a minimal binary package: make_deb <name> <version> <arch> [dest dir] [extra control fields]

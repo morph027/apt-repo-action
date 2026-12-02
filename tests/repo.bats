@@ -588,6 +588,7 @@ readme_summary() {
     run -0 readme_summary "https://example.invalid/repo"
     [[ "${output}" == *'sudo curl -sfLo /etc/apt/trusted.gpg.d/testrepo-keyring.asc https://example.invalid/repo/gpg.key'* ]]
     [[ "${output}" == *'echo "deb https://example.invalid/repo/ noble main contrib" | sudo tee /etc/apt/sources.list.d/testrepo.list'* ]]
+    [[ "${output}" == *'sudo apt-get update && sudo apt-get install testrepo-keyring && sudo rm /etc/apt/trusted.gpg.d/testrepo-keyring.asc'* ]]
     [[ "${output}" != *"trusted=yes"* ]]
 }
 
@@ -927,13 +928,101 @@ same_version_keyring() {
     cmp "${IMPORT_DIR}"/testrepo-keyring_*.deb "${keyring_deb}"
 }
 
-@test "warns about a published keyring package with different keys at the same version" {
+@test "bumps the keyring version if the published one has different keys at the same version" {
     export SIGNING_KEY="${PLAIN_KEY}"
     run_signed first
     same_version_keyring keys
+    published_version="$(dpkg-deb -f "${IMPORT_DIR}"/testrepo-keyring_*.deb Version)"
     run_signed second
-    [[ "${output}" == *"::warning title=Package not replaced::testrepo-keyring_"* ]]
-    [[ "${output}" != *"Keyring package kept"* ]]
+    [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
+    [[ "${output}" != *"Package not replaced"* ]]
+    rebuilt_version="$(dpkg-deb -f "${keyring_deb}" Version)"
+    dpkg --compare-versions "${rebuilt_version}" gt "${published_version}"
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    assert_package "${packages}" testrepo-keyring "${published_version}"
+    assert_package "${packages}" testrepo-keyring "${rebuilt_version}"
+}
+
+@test "keeps the published keyring version if the keys are unchanged" {
+    # e.g. a repo published with the former date-only versions: no new keyring package just for the scheme
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    same_version_keyring metadata
+    deb="$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*.deb')"
+    dpkg-deb -R "${deb}" "${BATS_TEST_TMPDIR}/old-scheme"
+    sed -i 's/^Version: .*/Version: 1:2020-01-01/' "${BATS_TEST_TMPDIR}/old-scheme/DEBIAN/control"
+    rm "${deb}"
+    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/old-scheme" "${IMPORT_DIR}/testrepo-keyring_2020-01-01_all.deb" >/dev/null
+    run_signed second
+    [[ "${output}" != *"Keyring version bumped"* ]]
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(grep -c '^Package: testrepo-keyring$' "${packages}")" -eq 1 ]]
+    assert_package "${packages}" testrepo-keyring "1:2020-01-01"
+}
+
+@test "signs with all keys of signing-key, oldest first" {
+    # 2021-01-01 and 2020-01-01 UTC, given newest first
+    dated_gpg new 1609459200 --quick-gen-key "New <new@example.invalid>" ed25519 sign 20y
+    dated_gpg old 1577836800 --quick-gen-key "Old <old@example.invalid>" ed25519 sign 20y
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys new old)"
+    run_signed both
+    dir="$(repo_dir)"
+    # InRelease and Release.gpg carry a valid signature of each key
+    local name
+    for name in old new; do
+        dated_key "${name}" export >"${BATS_TEST_TMPDIR}/${name}.gpg"
+    done
+    cat "${BATS_TEST_TMPDIR}/old.gpg" "${BATS_TEST_TMPDIR}/new.gpg" >"${BATS_TEST_TMPDIR}/both.gpg"
+    verify_signature "${dir}" testrepo "${BATS_TEST_TMPDIR}/both.gpg"
+    for name in old new; do
+        gpgv --keyring "${BATS_TEST_TMPDIR}/both.gpg" --status-fd 1 "${dir}/dists/testrepo/InRelease" 2>/dev/null |
+            grep -q "^\[GNUPG:\] VALIDSIG $(dated_key "${name}" fingerprint) "
+        gpgv --keyring "${BATS_TEST_TMPDIR}/both.gpg" --status-fd 1 "${dir}/dists/testrepo/Release.gpg" "${dir}/dists/testrepo/Release" 2>/dev/null |
+            grep -q "^\[GNUPG:\] VALIDSIG $(dated_key "${name}" fingerprint) "
+    done
+    [[ "$(gpg --show-keys --with-colons "${dir}/gpg.key" | awk -F: '/^fpr/ && !s[$0]++ { print $10 }' | wc -l)" -eq 2 ]]
+    grep -qx "SignWith: $(dated_key old fingerprint) $(dated_key new fingerprint)" "${TMPDIR}"/tmp.*/.repo/testrepo/conf/distributions
+    # one file per key, version of the newest key material
+    [[ "$(dpkg-deb -f "${keyring_deb}" Version)" == "1:2021-01-01.000000" ]]
+    dpkg-deb -x "${keyring_deb}" "${BATS_TEST_TMPDIR}/keyring"
+    cmp "${BATS_TEST_TMPDIR}/keyring/etc/apt/trusted.gpg.d/testrepo-keyring-1577836800.gpg" "${BATS_TEST_TMPDIR}/old.gpg"
+    cmp "${BATS_TEST_TMPDIR}/keyring/etc/apt/trusted.gpg.d/testrepo-keyring-1609459200.gpg" "${BATS_TEST_TMPDIR}/new.gpg"
+}
+
+@test "replaces a stale SignWith of an existing config" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith: 0123456789ABCDEF\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    echo "stale" >"${SCAN_DIR}/.repo/gpg.key"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::notice title=SignWith updated::"* ]]
+    dir="$(repo_dir)"
+    verify_signature "${dir}" testrepo "${dir}/gpg.key"
+    [[ "$(head -n1 "${dir}/gpg.key")" == "-----BEGIN PGP PUBLIC KEY BLOCK-----" ]]
+}
+
+@test "fails with an expired signing key" {
+    # created 2020-01-01, expired 2021
+    dated_gpg expired 1577836800 --quick-gen-key "Expired <expired@example.invalid>" ed25519 sign 1y
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys expired)"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Unusable signing key::Key $(dated_key expired fingerprint) is expired"* ]]
+}
+
+@test "presets the passphrase for a signing subkey" {
+    # the primary key can only certify, signing needs the subkey and its passphrase
+    export DATED_PASSPHRASE="${PROTECTED_PASSPHRASE}"
+    dated_gpg sub 1577836800 --quick-gen-key "Sub <sub@example.invalid>" ed25519 cert 0
+    dated_gpg sub 1577836801 --quick-add-key "$(dated_key sub fingerprint)" ed25519 sign 0
+    export SIGNING_KEY SIGNING_KEY_PASSPHRASE="${PROTECTED_PASSPHRASE}"
+    SIGNING_KEY="$(dated_keys sub)"
+    unset DATED_PASSPHRASE
+    run_signed sub
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
 }
 
 @test "fails with a set but missing IMPORT_DIR" {

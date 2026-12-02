@@ -269,3 +269,29 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run -1 "${ROOT}/repo.sh"
     [[ "${output}" == *"::error title=Missing scan-dir::"* ]]
 }
+
+@test "publishes a higher keyring version after removing a key, also via import" {
+    require apt-mirror
+    # key 1 from 2020-01-01, key 2 from 2021-01-01 (UTC)
+    dated_gpg one 1577836800 --quick-gen-key "One <one@example.invalid>" ed25519 sign 20y
+    dated_gpg two 1609459200 --quick-gen-key "Two <two@example.invalid>" ed25519 sign 20y
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys one two)"
+    serve_source_repo
+    gpgconf --kill all
+
+    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
+    run_import -0
+    published="$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*.deb')"
+    [[ "$(dpkg-deb -f "${published}" Version)" == "1:2021-01-01.000000" ]]
+
+    SIGNING_KEY="$(dated_keys two)"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    assert_package "${packages}" testrepo-keyring "1:2021-01-01.000000"
+    assert_package "${packages}" testrepo-keyring "1:2021-01-01.000001"
+    dpkg-deb -c "$(find "$(repo_dir)/pool" -name 'testrepo-keyring_2021-01-01.000001_all.deb')" >"${BATS_TEST_TMPDIR}/contents"
+    grep -q 'testrepo-keyring-1609459200.gpg' "${BATS_TEST_TMPDIR}/contents"
+    run ! grep -q 'testrepo-keyring-1577836800.gpg' "${BATS_TEST_TMPDIR}/contents"
+}

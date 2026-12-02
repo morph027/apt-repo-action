@@ -51,7 +51,7 @@ inputs:
       If unset, defaults to 0 (unlimited).
   signing-key:
     description: >-
-      Private gpg key for signing.
+      Private gpg key(s) for signing, all keys sign the repository (allows key rotation).
       Required unless allow-unsigned is true.
       Please use Secrets!
   signing-key-passphrase:

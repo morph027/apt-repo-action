@@ -19,8 +19,8 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | `section` | `false` | `n/a` | [Section](https://www.debian.org/doc/debian-policy/ch-archive.html#sections) for packages without one (reprepro refuses those, `.dsc` files never have one). Only used if neither the package, the `Section` entry of the override file nor (for `.dsc`) the sources provide it. Packages imported via `import-from-repo-url` are added again, so they get the current value too. Also used for the keyring package (default `misc`). |
 | `priority` | `false` | `n/a` | [Priority](https://www.debian.org/doc/debian-policy/ch-archive.html#priorities) for packages without one, same rules as `section`. Keyring package default `optional`. |
 | `limit` | `false` | `0` | How many package versions to keep (0 = unlimited). |
-| `signing-key` | `false`* | `n/a` | **Recommended.** Private gpg key for signing. *Required unless `allow-unsigned` is `true`. Please use secrets! |
-| `signing-key-passphrase` | `false` | `n/a` | Passphrase for `signing-key` (if the key is protected). Please use secrets! |
+| `signing-key` | `false`* | `n/a` | **Recommended.** Private gpg key(s) for signing, all keys sign the repo (see [Key rotation](#key-rotation)). *Required unless `allow-unsigned` is `true`. Please use secrets! |
+| `signing-key-passphrase` | `false` | `n/a` | Passphrase for `signing-key` (if the key is protected), the same for all keys. Please use secrets! |
 | `allow-unsigned` | `false` | `false` | Set to `true` to explicitly publish an unsigned repo when `signing-key` is empty (no `SignWith`, no `gpg.key`, no keyring package). Without it, an empty `signing-key` fails the action. Not recommended, see [Unsigned repositories](#unsigned-repositories). |
 | `import-from-repo-url` | `false` | `n/a` | Import existing packages from this repo url. Workaround for immutable GH actions cache. |
 | `import-from-repo-regex` | `false` | `n/a` | Regex to apply to imported packages, e.g. filter for `^.*arm64.*\.deb`. |
@@ -52,6 +52,22 @@ The outputs contain everything needed for the APT source of the repo, see the su
 Switching an existing repo between signed and unsigned is handled automatically: `SignWith` is added or removed
 in the reprepro config, the repo is re-exported, and `gpg.key` and the keyring package are dropped when unsigned.
 Clients have to update their APT source accordingly.
+
+## Key rotation
+
+`signing-key` may contain several private keys (e.g. both exported into one secret). All of them sign the repo
+(`InRelease`/`Release.gpg` carry one signature per key), and `gpg.key` as well as the keyring package contain all of them.
+APT accepts the repo as long as one signature comes from a key it trusts. To replace a key:
+
+1. Add the new key to `signing-key`, keep the old one. The keyring package gets a new version with both keys.
+2. Keep both keys for a transition period long enough for all clients to upgrade the keyring package.
+3. Remove the old key from `signing-key`, before it expires (gpg refuses to sign with an expired key). The keyring
+   package gets a new version again (always higher than the published one, even if no key material is newer), and
+   upgrading it removes the old key from the clients.
+
+Only clients using the keyring package follow a rotation automatically. Clients that just copied `gpg.key` into
+`/etc/apt/trusted.gpg.d/` have to replace it manually, clients that skipped the transition period are locked out until
+they fetch the new key. The summary step of the [Usage Example](#usage-example) sets clients up with the keyring package.
 
 ## Development
 
@@ -147,6 +163,8 @@ jobs:
             if [ -n "${KEYRING}" ]; then
               echo "sudo curl -sfLo /etc/apt/trusted.gpg.d/${KEYRING}.asc ${PAGE_URL}gpg.key"
               echo "echo \"deb ${PAGE_URL} ${CODENAME} ${COMPONENTS}\" | sudo tee /etc/apt/sources.list.d/${REPO_NAME}.list"
+              # the keyring package replaces the bootstrap key and follows key rotations
+              echo "sudo apt-get update && sudo apt-get install ${KEYRING} && sudo rm /etc/apt/trusted.gpg.d/${KEYRING}.asc"
             else
               # unsigned repo (allow-unsigned), APT needs to be told to trust it
               echo "echo \"deb [trusted=yes] ${PAGE_URL} ${CODENAME} ${COMPONENTS}\" | sudo tee /etc/apt/sources.list.d/${REPO_NAME}.list"
@@ -166,9 +184,11 @@ imported and published again.
 If a package with the same name, version and architecture is both imported and found in `scan-dir`, the published (imported) one is
 kept and a warning is shown, so published pool files never change under the same name. Bump the version to publish a changed package.
 
-The keyring package version is derived from the newest timestamp of the signing key material, so every key change (new expiry date,
-new subkey, new signature, revocation) publishes a new version. If only package metadata differs (`maintainer`, `homepage`, `section`,
-`priority` or the nfpm version), the published keyring package is kept with a notice, those changes are published with the next key update.
+The keyring package version is derived from the newest timestamp of the signing key material (new expiry date, new subkey, new
+signature, revocation, added key). If the keys differ from the newest published keyring package but the version would not be higher
+(e.g. after removing a key or key material), the published version plus one second is used instead, so clients always get the change.
+If the keys are unchanged, the published version is kept: if only package metadata differs (`maintainer`, `homepage`, `section`,
+`priority` or the nfpm version), the published keyring package stays with a notice, those changes are published with the next key update.
 
 ```yaml
 ...
