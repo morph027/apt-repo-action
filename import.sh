@@ -2,37 +2,36 @@
 
 set -e
 
-# imported packages are kept apart from scan-dir (no clobbering of fresh builds, no leftovers for later steps),
-# repo.sh reads them from the same dir and prefers them over rebuilt packages with the same name/version/arch
-import_dir="${IMPORT_DIR:-${RUNNER_TEMP:-/tmp}/apt-repo-action-import}"
-if [[ "${import_dir}" == "/" ]]; then
-    echo "::error title=Invalid IMPORT_DIR::refusing to use / as import dir"
-    exit 1
+# everything goes into fresh temp dirs created here, nothing is reused or deleted:
+# - the import dir is handed to repo.sh via the dir output (IMPORT_DIR there), kept apart from scan-dir
+# - apt-mirror state and logs, unless APT_MIRROR_BASE_PATH is given explicitly
+work_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+import_dir="$(mktemp -d "${work_root}/apt-repo-action-import.XXXXXX")"
+work_dir="$(mktemp -d "${work_root}/apt-repo-action-mirror.XXXXXX")"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "dir=${import_dir}" >>"${GITHUB_OUTPUT}"
 fi
-# always start empty, a previous run must not leak packages into this one
-rm -rf "${import_dir}"
 
 if [[ -z "${IMPORT_FROM_REPO}" ]]; then
     echo "::notice title=Skipping::Skipping import"
     exit 0
 fi
 
-base_path="${APT_MIRROR_BASE_PATH:-/tmp/apt-mirror}"
+base_path="${APT_MIRROR_BASE_PATH:-${work_dir}/apt-mirror}"
 
 {
     echo "set base_path ${base_path}"
     echo "set run_postmirror 0"
     echo -e "${IMPORT_FROM_REPO}"
-} >/tmp/mirror.list
-apt-mirror /tmp/mirror.list |& tee /tmp/mirror.log
-if grep -E -q -i 'failed|0 bytes will be downloaded' /tmp/mirror.log; then
-    cat /tmp/mirror.log
+} >"${work_dir}/mirror.list"
+apt-mirror "${work_dir}/mirror.list" |& tee "${work_dir}/mirror.log"
+if grep -E -q -i 'failed|0 bytes will be downloaded' "${work_dir}/mirror.log"; then
+    cat "${work_dir}/mirror.log"
     if [[ -z "${IMPORT_FROM_REPO_FAILURE_ALLOW}" ]]; then
         exit 1
     fi
 fi
 mapfile -t packages < <(find "${base_path}/mirror" -type f -regex "${IMPORT_FROM_REPO_REGEX:-^.*\.deb}")
 if [[ "${#packages[@]}" -gt 0 ]]; then
-    mkdir -p "${import_dir}"
     cp -v "${packages[@]}" "${import_dir}"/
 fi

@@ -53,8 +53,8 @@ common_setup() {
 
     export SCAN_DIR="${BATS_TEST_TMPDIR}/scan"
     mkdir -p "${SCAN_DIR}"
-    # packages of import.sh, read by repo.sh
-    export IMPORT_DIR="${BATS_TEST_TMPDIR}/import"
+    # set by run_import (dir output of import.sh) like the action does, never inherited
+    unset IMPORT_DIR RUNNER_TEMP
     cd "${SCAN_DIR}" || return 1
 }
 
@@ -141,6 +141,16 @@ EOF
 # value of a key from GITHUB_OUTPUT
 gh_output() {
     grep "^$1=" "${GITHUB_OUTPUT}" | tail -n1 | cut -d= -f2-
+}
+
+# run import.sh like the action: run_import [run options like -0]
+# its dir output is exported as IMPORT_DIR for the following repo.sh run
+run_import() {
+    local import_output="${BATS_TEST_TMPDIR}/import_output"
+    : >"${import_output}"
+    run "$@" env GITHUB_OUTPUT="${import_output}" "${ROOT}/import.sh"
+    IMPORT_DIR="$(grep '^dir=' "${import_output}" | cut -d= -f2-)"
+    export IMPORT_DIR
 }
 
 # repo output dir of the last repo.sh run

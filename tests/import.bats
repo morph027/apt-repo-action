@@ -48,7 +48,7 @@ serve_source_repo() {
 }
 
 @test "skips import without import-from-repo-url" {
-    run -0 "${ROOT}/import.sh"
+    run_import -0
     [[ "${output}" == *"::notice title=Skipping::Skipping import"* ]]
 }
 
@@ -57,7 +57,7 @@ serve_source_repo() {
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    run -0 "${ROOT}/import.sh"
+    run_import -0
     [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
     [[ -f "${IMPORT_DIR}/noarch_1.0_all.deb" ]]
     [[ ! -e "${IMPORT_DIR}/hello_1.0_arm64.deb" ]]
@@ -71,7 +71,7 @@ serve_source_repo() {
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main
 deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    run -0 "${ROOT}/import.sh"
+    run_import -0
     [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
     [[ -f "${IMPORT_DIR}/hello_1.0_arm64.deb" ]]
 }
@@ -81,7 +81,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main" IMPORT_FROM_REPO_REGEX='^.*/hello_.*\.deb'
-    run -0 "${ROOT}/import.sh"
+    run_import -0
     [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
     [[ ! -e "${IMPORT_DIR}/noarch_1.0_all.deb" ]]
 }
@@ -90,22 +90,39 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     require apt-mirror python3
     port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${port}/ testrepo main"
-    run -1 "${ROOT}/import.sh"
+    run_import -1
 }
 
 @test "ignores an unreachable repo with import-from-repo-failure-allow" {
     require apt-mirror python3
     port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${port}/ testrepo main" IMPORT_FROM_REPO_FAILURE_ALLOW="true"
-    run -0 "${ROOT}/import.sh"
+    run_import -0
     [[ -z "$(find "${IMPORT_DIR}" "${SCAN_DIR}" -name '*.deb' 2>/dev/null)" ]]
 }
 
-@test "clears packages of a previous import, also when skipping" {
+@test "uses a fresh import dir and never deletes an inherited IMPORT_DIR" {
+    # e.g. a job-level env, it must neither be deleted nor used
+    export IMPORT_DIR="${BATS_TEST_TMPDIR}/precious"
     mkdir -p "${IMPORT_DIR}"
-    touch "${IMPORT_DIR}/stale_1.0_amd64.deb"
-    run -0 "${ROOT}/import.sh"
-    [[ ! -e "${IMPORT_DIR}" ]]
+    touch "${IMPORT_DIR}/keep_1.0_amd64.deb"
+    run_import -0
+    [[ -f "${BATS_TEST_TMPDIR}/precious/keep_1.0_amd64.deb" ]]
+    [[ "${IMPORT_DIR}" != "${BATS_TEST_TMPDIR}/precious" && "${IMPORT_DIR}" == "${TMPDIR}/"* ]]
+    [[ -d "${IMPORT_DIR}" && -z "$(ls -A "${IMPORT_DIR}")" ]]
+}
+
+@test "uses a fresh apt-mirror base path for every run" {
+    require apt-mirror python3
+    unset APT_MIRROR_BASE_PATH
+    port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${port}/ testrepo main" IMPORT_FROM_REPO_FAILURE_ALLOW="true"
+    run_import -0
+    run_import -0
+    mapfile -t lists < <(find "${TMPDIR}" -maxdepth 2 -path '*/apt-repo-action-mirror.*/mirror.list')
+    [[ "${#lists[@]}" -eq 2 ]]
+    [[ "$(grep -h '^set base_path' "${lists[@]}" | sort -u | wc -l)" -eq 2 ]]
+    grep -q "^set base_path ${TMPDIR}/apt-repo-action-mirror\." "${lists[0]}"
 }
 
 @test "rebuilds a signed repo from an imported one and adds new packages" {
@@ -117,7 +134,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     gpgconf --kill all
 
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    run -0 "${ROOT}/import.sh"
+    run_import -0
     imported_keyring="$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*.deb')"
     [[ -f "${imported_keyring}" ]]
 
@@ -145,7 +162,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    run -0 "${ROOT}/import.sh"
+    run_import -0
 
     # rebuild hello 1.0 with different content, sorting first within scan-dir
     echo changed >>"${BATS_TEST_TMPDIR}/build/hello_1.0_amd64/usr/share/doc/hello/README"
@@ -169,7 +186,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     gpgconf --kill all
 
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    run -0 "${ROOT}/import.sh"
+    run_import -0
 
     export SIGNING_KEY="" ALLOW_UNSIGNED="true"
     run -0 "${ROOT}/repo.sh"
@@ -180,15 +197,15 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     [[ ! -e "${dir}/gpg.key" ]]
 }
 
-@test "works with spaces in the import dir and a scan-dir different from the working directory" {
+@test "works with spaces in the temp dir and a scan-dir different from the working directory" {
     require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    export IMPORT_DIR="${BATS_TEST_TMPDIR}/import with space" SCAN_DIR="${BATS_TEST_TMPDIR}/scan with space"
-    mkdir -p "${BATS_TEST_TMPDIR}/cwd" "${SCAN_DIR}"
+    export TMPDIR="${BATS_TEST_TMPDIR}/tmp with space" SCAN_DIR="${BATS_TEST_TMPDIR}/scan with space"
+    mkdir -p "${BATS_TEST_TMPDIR}/cwd" "${SCAN_DIR}" "${TMPDIR}"
     cd "${BATS_TEST_TMPDIR}/cwd"
-    run -0 "${ROOT}/import.sh"
+    run_import -0
     [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
     [[ -z "$(ls -A "${BATS_TEST_TMPDIR}/cwd")" ]]
 
@@ -205,7 +222,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     export SCAN_DIR="${BATS_TEST_TMPDIR}/typo"
-    run -0 "${ROOT}/import.sh"
+    run_import -0
     [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
     [[ ! -e "${SCAN_DIR}" ]]
     run -1 "${ROOT}/repo.sh"

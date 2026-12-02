@@ -11,8 +11,8 @@ set -u
 repo_name="${REPO_NAME}"
 set +u
 scan_dir="${SCAN_DIR:-${PWD}}"
-# packages imported by import.sh, kept apart from scan-dir
-import_dir="${IMPORT_DIR:-${RUNNER_TEMP:-/tmp}/apt-repo-action-import}"
+# packages imported by import.sh (its dir output), only read, kept apart from scan-dir
+import_dir="${IMPORT_DIR:-}"
 keyring_name="${KEYRING_NAME:-${repo_name}}-keyring"
 origin="${ORIGIN:-${repo_name}}"
 suite="${SUITE:-${repo_name}}"
@@ -66,8 +66,8 @@ if [[ -n "${signing_enabled}" ]]; then
     gnupg_home="${GNUPGHOME:-${HOME}/.gnupg}"
     install -d -m 700 "${gnupg_home}"
     echo "allow-preset-passphrase" >>"${gnupg_home}/gpg-agent.conf"
-    gpg --batch --import <<<"${SIGNING_KEY}" 2>&1 | tee /tmp/gpg.log
-    mapfile -t fingerprints < <(grep -o "key [0-9A-Z]*:" /tmp/gpg.log | sort -u | grep -o "[0-9A-Z]*" | tail -n1)
+    gpg --batch --import <<<"${SIGNING_KEY}" 2>&1 | tee "${tmpdir}/gpg.log"
+    mapfile -t fingerprints < <(grep -o "key [0-9A-Z]*:" "${tmpdir}/gpg.log" | sort -u | grep -o "[0-9A-Z]*" | tail -n1)
     if [[ "${#fingerprints[@]}" -eq 0 ]]; then
         echo "::error title=Invalid signing-key::Could not import signing-key, see gpg output above."
         exit 1
@@ -203,7 +203,7 @@ fi
 # 2. the freshly built keyring package
 # 3. scan-dir
 find_packages() {
-    if [[ -d "$1" ]]; then
+    if [[ -n "$1" && -d "$1" ]]; then
         find "$1" -type f -regex '^.*\.\(deb\|dsc\)' | LC_ALL=C sort
     fi
 }
@@ -232,9 +232,14 @@ override_file() {
             END { flush() }
         ' "${dist_conf}")"
         if [[ -n "${file}" ]]; then
-            if [[ "${file}" != /* ]]; then
-                file="${conf_dir}/${file}"
-            fi
+            # path prefixes like reprepro: +b/ basedir, +c/ confdir, ~/ home, otherwise relative to confdir
+            case "${file}" in
+            /*) ;;
+            +b/*) file="${tmpdir}/.repo/${repo_name}/${file#+b/}" ;;
+            +c/*) file="${conf_dir}/${file#+c/}" ;;
+            \~/*) file="${HOME}/${file#\~/}" ;;
+            *) file="${conf_dir}/${file}" ;;
+            esac
             echo "${file}"
             return
         fi
@@ -242,15 +247,16 @@ override_file() {
 }
 deb_override="$(override_file DebOverride)"
 
-# does the override file set this field for the package? override_has_field <file> <package> <field>
-# like reprepro: explicit package entries win, otherwise the first matching pattern applies
+# does the override file set this field for the package? override_has_field <file> <package> <Section|Priority>
+# like reprepro: explicit package entries win, otherwise the first matching pattern applies.
+# Field names are case-sensitive here, reprepro only takes the section/priority from "Section"/"Priority".
 override_has_field() {
-    local file="$1" pkg="$2" field="${3,,}" name key _ explicit="" pattern=""
+    local file="$1" pkg="$2" field="$3" name key _ explicit="" pattern=""
     [[ -n "${file}" && -f "${file}" ]] || return 1
     while read -r name key _ || [[ -n "${name}" ]]; do
         if [[ "${name}" == "${pkg}" ]]; then
             explicit=1
-            [[ "${key,,}" == "${field}" ]] && return 0
+            [[ "${key}" == "${field}" ]] && return 0
         fi
     done <"${file}"
     [[ -z "${explicit}" ]] || return 1
@@ -260,7 +266,7 @@ override_has_field() {
         if [[ -z "${pattern}" && "${pkg}" == ${name} ]]; then
             pattern="${name}"
         fi
-        if [[ -n "${pattern}" && "${name}" == "${pattern}" && "${key,,}" == "${field}" ]]; then
+        if [[ -n "${pattern}" && "${name}" == "${pattern}" && "${key}" == "${field}" ]]; then
             return 0
         fi
     done <"${file}"
@@ -319,7 +325,12 @@ for package in "${packages[@]}"; do
     if [[ -n "${seen_packages[${package_key}]:-}" ]]; then
         printf "\e[0;32mOK\e[0m\n"
         if ! cmp -s "${seen_packages[${package_key}]}" "${package}"; then
-            echo "::warning title=Package not replaced::${package##*/} differs from ${seen_packages[${package_key}]##*/} with the same name, version and architecture, keeping ${seen_packages[${package_key}]}. Bump the version to publish a changed package."
+            if [[ "${package_name}" == "${keyring_name}" ]]; then
+                # expected after changing maintainer/homepage/section/priority or a new nfpm version
+                echo "::notice title=Keyring package kept::The rebuilt ${package##*/} differs from the published one with the same version, keeping the published one. A changed key gets a new version."
+            else
+                echo "::warning title=Package not replaced::${package##*/} differs from ${seen_packages[${package_key}]##*/} with the same name, version and architecture, keeping ${seen_packages[${package_key}]}. Bump the version to publish a changed package."
+            fi
         fi
         continue
     fi
@@ -385,11 +396,11 @@ for includedsc in "${includedscs[@]}"; do
 done
 
 checkpool_status=0
-"${reprepro_basedir[@]}" -v checkpool fast >/tmp/missing 2>&1 || checkpool_status=$?
-cat /tmp/missing
+"${reprepro_basedir[@]}" -v checkpool fast >"${tmpdir}/missing" 2>&1 || checkpool_status=$?
+cat "${tmpdir}/missing"
 if [[ "${checkpool_status}" -ne 0 ]]; then
     printf "\e[0;36mStarting repo cache cleanup ...\e[0m\n"
-    mapfile -t missingfiles < <(grep "Missing file" /tmp/missing | grep --color=never -o "/.*\.deb")
+    mapfile -t missingfiles < <(grep "Missing file" "${tmpdir}/missing" | grep --color=never -o "/.*\.deb")
     for missingfile in "${missingfiles[@]}"; do
         missingfile="${missingfile##*/}"
         name="$(cut -d'_' -f 1 <<<"${missingfile}")"

@@ -772,3 +772,85 @@ Priority: important"
     [[ "$(stanza_field "${sources}" srcpkg Section)" == "games" ]]
     [[ "$(stanza_field "${sources}" srcpkg Priority)" == "important" ]]
 }
+
+@test "section/priority fill fields the override file sets with wrong case (reprepro ignores those)" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" OVERRIDE="${BATS_TEST_TMPDIR}/override.testrepo"
+    printf 'bare section games\nbare PRIORITY important\n' >"${OVERRIDE}"
+    make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
+    run -0 "${ROOT}/repo.sh"
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(stanza_field "${packages}" bare Section)" == "utils" ]]
+    [[ "$(stanza_field "${packages}" bare Priority)" == "extra" ]]
+}
+
+@test "section/priority respect override files referenced with +b/, +c/ and ~/" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf/distributions" "${SCAN_DIR}/.repo/testrepo/overrides" \
+        "${SCAN_DIR}/.repo/testrepo/conf/ov"
+    local codename prefix codenames=(one two)
+    # ~/ only with a native reprepro: the containerized one has its own home,
+    # and a changed HOME would move the rootless podman image store into the test dir
+    if [[ "$(command -v reprepro)" != "${BATS_TEST_TMPDIR}/bin/reprepro" ]]; then
+        export HOME="${BATS_TEST_TMPDIR}/home"
+        mkdir -p "${HOME}"
+        codenames+=(three)
+    fi
+    for codename in "${codenames[@]}"; do
+        case "${codename}" in
+        one) prefix="+b/overrides" ;;
+        two) prefix="+c/ov" ;;
+        three) prefix="~" ;;
+        esac
+        printf 'Codename: %s\nComponents: main\nArchitectures: amd64\nDebOverride: %s/override.%s\n' "${codename}" "${prefix}" "${codename}" \
+            >"${SCAN_DIR}/.repo/testrepo/conf/distributions/${codename}.conf"
+    done
+    printf 'bare Section games\nbare Priority important\n' | tee \
+        "${SCAN_DIR}/.repo/testrepo/overrides/override.one" \
+        "${SCAN_DIR}/.repo/testrepo/conf/ov/override.two" >/dev/null
+    if [[ " ${codenames[*]} " == *" three "* ]]; then
+        cp "${SCAN_DIR}/.repo/testrepo/overrides/override.one" "${HOME}/override.three"
+    fi
+    make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
+    for codename in "${codenames[@]}"; do
+        export CODENAME="${codename}"
+        : >"${GITHUB_OUTPUT}"
+        run -0 "${ROOT}/repo.sh"
+        packages="$(repo_dir)/dists/${codename}/main/binary-amd64/Packages"
+        [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
+        [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
+    done
+}
+
+@test "section/priority only fill the field reprepro misses for a source package" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" ARCHITECTURES="amd64 source"
+    make_dsc srcpkg 1.0 "${SCAN_DIR}" "Section: games"
+    run -0 "${ROOT}/repo.sh"
+    sources="${BATS_TEST_TMPDIR}/Sources"
+    gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" >"${sources}"
+    [[ "$(stanza_field "${sources}" srcpkg Section)" == "games" ]]
+    [[ "$(stanza_field "${sources}" srcpkg Priority)" == "extra" ]]
+}
+
+@test "section/priority never override a DscOverride file" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64 source\nDscOverride: dsc-override\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    printf 'srcpkg Section admin\nsrcpkg Priority important\n' >"${SCAN_DIR}/.repo/testrepo/conf/dsc-override"
+    make_dsc srcpkg 1.0
+    run -0 "${ROOT}/repo.sh"
+    sources="${BATS_TEST_TMPDIR}/Sources"
+    gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" >"${sources}"
+    [[ "$(stanza_field "${sources}" srcpkg Section)" == "admin" ]]
+    [[ "$(stanza_field "${sources}" srcpkg Priority)" == "important" ]]
+}
+
+@test "ignores packages in the former default import dir" {
+    export ALLOW_UNSIGNED="true" RUNNER_TEMP="${BATS_TEST_TMPDIR}/runner"
+    make_deb stale 1.0 amd64 "${RUNNER_TEMP}/apt-repo-action-import"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    assert_package "${packages}" hello
+    refute_package "${packages}" stale
+}

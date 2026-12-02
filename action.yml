@@ -39,12 +39,12 @@ inputs:
       Architectures. If unset, defaults to amd64.
   section:
     description: >-
-      Section for packages without one (e.g. source packages), never overrides a package's own section.
-      Also used for the keyring package, defaults to misc there.
+      Section for packages without one (e.g. source packages). Never overrides a package's own section
+      or a Section entry of the override file. Also used for the keyring package, defaults to misc there.
   priority:
     description: >-
-      Priority for packages without one (e.g. source packages), never overrides a package's own priority.
-      Also used for the keyring package, defaults to optional there.
+      Priority for packages without one (e.g. source packages). Never overrides a package's own priority
+      or a Priority entry of the override file. Also used for the keyring package, defaults to optional there.
   limit:
     description: >-
       How many package versions to keep.
@@ -146,6 +146,8 @@ runs:
       shell: bash
       env:
         REPO_NAME: ${{ inputs.repo-name }}
+        # packages imported by the previous step (empty dir if import is disabled)
+        IMPORT_DIR: ${{ steps.import-from-apt-repo.outputs.dir }}
         SCAN_DIR: ${{ inputs.scan-dir }}
         KEYRING_NAME: ${{ inputs.keyring-name }}
         ORIGIN: ${{ inputs.origin }}

@@ -16,7 +16,7 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | `codename` | `false` | `${{ inputs.repo-name }}` | [Codename](https://wiki.debian.org/DebianRepository/Format#Codename) |
 | `components` | `false` | `main` | [Components](https://wiki.debian.org/DebianRepository/Format#Components) |
 | `architectures` | `false` | `amd64` | [Architectures](https://wiki.debian.org/DebianRepository/Format#Architectures) |
-| `section` | `false` | `n/a` | [Section](https://www.debian.org/doc/debian-policy/ch-archive.html#sections) for packages without one (reprepro refuses those, `.dsc` files never have one). Only used if neither the package, the override file nor (for `.dsc`) the sources provide it, never changes already published packages. Also used for the keyring package (default `misc`). |
+| `section` | `false` | `n/a` | [Section](https://www.debian.org/doc/debian-policy/ch-archive.html#sections) for packages without one (reprepro refuses those, `.dsc` files never have one). Only used if neither the package, the `Section` entry of the override file nor (for `.dsc`) the sources provide it. Packages imported via `import-from-repo-url` are added again, so they get the current value too. Also used for the keyring package (default `misc`). |
 | `priority` | `false` | `n/a` | [Priority](https://www.debian.org/doc/debian-policy/ch-archive.html#priorities) for packages without one, same rules as `section`. Keyring package default `optional`. |
 | `limit` | `false` | `0` | How many package versions to keep (0 = unlimited). |
 | `signing-key` | `false`* | `n/a` | **Recommended.** Private gpg key for signing. *Required unless `allow-unsigned` is `true`. Please use secrets! |
@@ -158,9 +158,10 @@ jobs:
 Due to current cache limitations ([A cache today is immutable and cannot be updated](https://github.com/actions/cache/blob/main/tips-and-workarounds.md#update-a-cache)), we can't store the
 reprepro database between workflow runs. To keep the current packages, you can set `import-from-repo-url` which will trigger an `apt-mirror` process on the existing repo before re-building the repo.
 
-Imported packages are kept in a separate directory below `${RUNNER_TEMP}`, `scan-dir` is not touched. If a package with the same
+Imported packages are kept in a fresh temporary directory (below `${RUNNER_TEMP}`), `scan-dir` is not touched. If a package with the same
 name, version and architecture is both imported and found in `scan-dir`, the published (imported) one is kept and a warning is shown,
-so published pool files never change under the same name. Bump the version to publish a changed package.
+so published pool files never change under the same name. Bump the version to publish a changed package. For the keyring package
+this is only a notice, a changed `maintainer`, `homepage`, `section` or `priority` takes effect with the next key change.
 
 ```yaml
 ...
