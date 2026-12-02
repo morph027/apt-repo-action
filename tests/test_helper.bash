@@ -60,6 +60,17 @@ common_setup() {
 
 common_teardown() {
     gpgconf --kill all >/dev/null 2>&1 || true
+    cleanup_gnupg_homes "${BATS_TEST_TMPDIR}"
+}
+
+# stop the agents of all gnupg homes below a dir and remove their socket dirs (/run/user/<uid>/gnupg/d.*),
+# every gpg call on a non-default home creates one
+cleanup_gnupg_homes() {
+    local home
+    while IFS= read -r home; do
+        GNUPGHOME="${home}" gpgconf --kill all >/dev/null 2>&1 || true
+        GNUPGHOME="${home}" gpgconf --remove-socketdir >/dev/null 2>&1 || true
+    done < <(find "$1" \( -name pubring.kbx -o -name trustdb.gpg -o -name gpg-agent.conf \) -printf '%h\n' 2>/dev/null | sort -u)
 }
 
 # generate a signing key once per file: gen_key <name> [passphrase]

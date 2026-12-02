@@ -53,6 +53,44 @@ fi
 signing_enabled=""
 fingerprints=()
 
+# .deb/.dsc files below a dir (none for an empty or missing dir), sorted
+find_packages() {
+    if [[ -n "$1" && -d "$1" ]]; then
+        find "$1" -type f -regex '^.*\.\(deb\|dsc\)' | LC_ALL=C sort
+    fi
+}
+
+# key ids of all SignWith fields of a reprepro distributions file, one per line (incl. continuation lines)
+signwith_values() {
+    awk '
+        /^[^[:space:]]/ { in_signwith = (tolower($0) ~ /^signwith:/); if (in_signwith) sub(/^[^:]*:/, "") }
+        /^[[:space:]]*$/ { in_signwith = 0 }
+        in_signwith { for (i = 1; i <= NF; i++) print $i }
+    ' "$1" | sort -u
+}
+
+# set SignWith of every stanza (empty value: remove it), set_signwith <distributions file> <key ids>
+# field names are case-insensitive for reprepro, stanzas are separated by blank lines,
+# continuation lines (leading whitespace) belong to the previous field
+set_signwith() {
+    awk -v signwith="${2:+SignWith: $2}" '
+        function flush() {
+            for (i = 1; i <= n; i++) print buf[i]
+            if (fields && signwith != "") print signwith
+            n = 0; fields = 0
+        }
+        /^[[:space:]]*$/ { flush(); in_signwith = 0; print; next }
+        /^[^[:space:]]/ { in_signwith = (tolower($0) ~ /^signwith:/) }
+        in_signwith { next }
+        {
+            buf[++n] = $0
+            if ($0 !~ /^[[:space:]#]/) fields = 1
+        }
+        END { flush() }
+    ' "$1" >"$1.new"
+    mv "$1.new" "$1"
+}
+
 # newest published keyring package (imported or in an existing reprepro state), empty if none
 newest_published_keyring() {
     local deb version newest="" newest_version="" dirs=()
@@ -118,7 +156,7 @@ if [[ -n "${signing_enabled}" ]]; then
         # never ask interactively, a missing or wrong passphrase has to fail
         echo "pinentry-program $(type -P false)"
     } >"${GNUPGHOME}/gpg-agent.conf"
-    trap 'gpgconf --kill all >/dev/null 2>&1 || true; rm -rf "${tmpdir}/gnupg"' EXIT
+    trap 'gpgconf --kill all >/dev/null 2>&1 || true; gpgconf --remove-socketdir >/dev/null 2>&1 || true; rm -rf "${tmpdir}/gnupg"' EXIT
     gpg --batch --import <<<"${SIGNING_KEY}" 2>&1 | tee "${tmpdir}/gpg.log"
     # all imported secret keys sign the repo and go into gpg.key and the keyring package, which allows a key
     # rotation: add the new key, keep both for a transition period, then remove the old one.
@@ -136,6 +174,24 @@ if [[ -n "${signing_enabled}" ]]; then
         if [[ "${pub[1]}" == [er] || "${pub[11]}" != *S* ]]; then
             echo "::error title=Unusable signing key::Key ${fingerprint} is expired, revoked or cannot sign. Remove it from signing-key or extend its expiry date."
             exit 1
+        fi
+        # an expired key fails the whole run, warn ahead: when does the key lose its last way to sign?
+        # (primary key expiry, or the latest expiry of the valid signing capable keys, 0 = never)
+        sign_expiry="$(gpg --list-keys --with-colons "${fingerprint}" | awk -F: '
+            function later(a, b) { return (a == 0 || b == 0) ? 0 : (a > b ? a : b) }
+            $1 == "pub" { primary = ($7 == "" ? 0 : $7 + 0); if ($12 ~ /s/) { best = primary; found = 1 } }
+            $1 == "sub" && $2 !~ /[er]/ && $12 ~ /s/ {
+                e = ($7 == "" ? 0 : $7 + 0)
+                best = found ? later(best, e) : e
+                found = 1
+            }
+            END {
+                if (primary == 0) print best + 0
+                else if (best == 0) print primary
+                else print (primary < best ? primary : best)
+            }')"
+        if [[ "${sign_expiry}" -gt 0 && "${sign_expiry}" -lt "$(($(date +%s) + 30 * 86400))" ]]; then
+            echo "::warning title=Signing key expires soon::Key ${fingerprint} can sign until $(date -u -d "@${sign_expiry}" +%Y-%m-%d), extend its expiry date or rotate it (see README, Key rotation)."
         fi
     done
     keyring_epoch=0
@@ -195,6 +251,10 @@ if [[ -n "${signing_enabled}" ]]; then
                 echo "::warning title=Keyring version not higher::The keys changed, but 1:${keyring_version} is not higher than the published ${published_version} (unknown version format), clients will not get the new keys."
             fi
         fi
+    elif [[ -n "$(find_packages "${import_dir}")" ]]; then
+        # packages were imported, but not the keyring (e.g. filtered by import-from-repo-regex): a removed key could
+        # be republished with the same version, which clients never upgrade to
+        echo "::warning title=Published keyring package not imported::Packages were imported, but no ${keyring_name} package. Include it in import-from-repo-regex, otherwise removing a key from signing-key may not reach clients (see README, Key rotation)."
     fi
     keyring_mtime="$(date -u -d "@${keyring_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -268,26 +328,11 @@ if [[ -n "${signing_enabled}" ]]; then
     gpg --export --armor "${fingerprints[@]}" >"${tmpdir}/.repo/gpg.key"
     for dist_conf in "${dist_confs[@]}"; do
         sed -i 's,##SIGNING_KEY_ID##,'"${fingerprints[*]}"',' "${dist_conf}"
-        signwith_before="$(grep -i '^signwith:' "${dist_conf}" | sed 's/^[^:]*:[[:space:]]*//' | sort -u)"
+        signwith_before="$(signwith_values "${dist_conf}")"
         # every distribution stanza signs with exactly the keys of signing-key (e.g. config created by a previous
-        # unsigned run, or a key rotation), field names are case-insensitive for reprepro, stanzas are
-        # separated by blank lines
-        awk -v signwith="SignWith: ${fingerprints[*]}" '
-            function flush() {
-                for (i = 1; i <= n; i++) print buf[i]
-                if (fields) print signwith
-                n = 0; fields = 0
-            }
-            /^[[:space:]]*$/ { flush(); print; next }
-            tolower($0) ~ /^signwith:/ { next }
-            {
-                buf[++n] = $0
-                if ($0 !~ /^[[:space:]#]/) fields = 1
-            }
-            END { flush() }
-        ' "${dist_conf}" >"${dist_conf}.new"
-        mv "${dist_conf}.new" "${dist_conf}"
-        signwith_after="$(grep -i '^signwith:' "${dist_conf}" | sed 's/^[^:]*:[[:space:]]*//' | sort -u)"
+        # unsigned run, or a key rotation)
+        set_signwith "${dist_conf}" "${fingerprints[*]}"
+        signwith_after="$(signwith_values "${dist_conf}")"
         if [[ -z "${signwith_before}" ]]; then
             echo "::notice title=SignWith added::Added missing SignWith to ${dist_conf##*/.repo/}, the repository will be signed from now on."
         elif [[ "${signwith_before}" != "${signwith_after}" ]]; then
@@ -297,9 +342,9 @@ if [[ -n "${signing_enabled}" ]]; then
 else
     # no key to sign with: drop SignWith from existing config (case-insensitive, like reprepro) and stale public key
     for dist_conf in "${dist_confs[@]}"; do
-        if grep -qi '^signwith:' "${dist_conf}"; then
+        if [[ -n "$(signwith_values "${dist_conf}")" ]]; then
             echo "::warning title=SignWith removed::Removed SignWith from ${dist_conf##*/.repo/} because no signing-key was provided."
-            sed -i '/^signwith:/Id' "${dist_conf}"
+            set_signwith "${dist_conf}" ""
         fi
     done
     rm -f "${tmpdir}/.repo/gpg.key"
@@ -309,11 +354,6 @@ fi
 # 1. imported (already published, pool files must not change under the same name)
 # 2. the freshly built keyring package
 # 3. scan-dir
-find_packages() {
-    if [[ -n "$1" && -d "$1" ]]; then
-        find "$1" -type f -regex '^.*\.\(deb\|dsc\)' | LC_ALL=C sort
-    fi
-}
 mapfile -t imported_packages < <(find_packages "${import_dir}")
 mapfile -t scanned_packages < <(find_packages "${scan_dir}")
 packages=("${imported_packages[@]}")

@@ -3,6 +3,11 @@
 # every @test runs in its own subshell, exports are meant to be test-local
 # shellcheck disable=SC2030,SC2031
 
+teardown_file() {
+    load test_helper
+    cleanup_gnupg_homes "${BATS_FILE_TMPDIR}"
+}
+
 setup_file() {
     load test_helper
     require gpg gpgconf
@@ -151,10 +156,6 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run_import -0
     dated_gpg key 1622548800 --quick-set-expire "$(dated_key key fingerprint)" 0
     SIGNING_KEY="$(dated_key key export-secret-keys)"
-    # fresh gnupg home like a new workflow run, otherwise the old self-signature is merged in
-    export GNUPGHOME="${BATS_TEST_TMPDIR}/gnupg-rebuild"
-    install -d -m 700 "${GNUPGHOME}"
-    echo "pinentry-program $(command -v false)" >"${GNUPGHOME}/gpg-agent.conf"
     run -0 "${ROOT}/repo.sh"
     [[ "${output}" != *"Package not replaced"* && "${output}" != *"Keyring package kept"* ]]
     dir="$(repo_dir)"

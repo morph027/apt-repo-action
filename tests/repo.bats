@@ -7,6 +7,11 @@
 # shellcheck disable=SC2016
 PROTECTED_PASSPHRASE='-s3cr3t pass "q" '\''x'\'' $HOME \ end'
 
+teardown_file() {
+    load test_helper
+    cleanup_gnupg_homes "${BATS_FILE_TMPDIR}"
+}
+
 setup_file() {
     load test_helper
     require gpg gpgconf
@@ -185,11 +190,10 @@ EOF
 @test "keyring package is reproducible" {
     export SIGNING_KEY="${PLAIN_KEY}"
     for run in 1 2; do
-        export SCAN_DIR="${BATS_TEST_TMPDIR}/scan-${run}" GNUPGHOME="${BATS_TEST_TMPDIR}/gnupg-${run}"
-        install -d -m 700 "${SCAN_DIR}" "${GNUPGHOME}"
+        export SCAN_DIR="${BATS_TEST_TMPDIR}/scan-${run}"
+        mkdir -p "${SCAN_DIR}"
         cd "${SCAN_DIR}"
         run -0 "${ROOT}/repo.sh"
-        gpgconf --kill all
         find "$(repo_dir)/pool" -name 'testrepo-keyring_*.deb' -exec sha256sum {} + | cut -d' ' -f1 >"${BATS_TEST_TMPDIR}/sha-${run}"
     done
     [[ -s "${BATS_TEST_TMPDIR}/sha-1" ]]
@@ -867,15 +871,20 @@ Priority: important"
 
 # --- keyring version ----------------------------------------------------------------
 
-# run repo.sh with a fresh gnupg home and output, keyring_deb then points to the published keyring package
+# run repo.sh with a fresh output, keyring_deb then points to the published keyring package
+# (repo.sh uses its own fresh gnupg home), run_signed <label>
 run_signed() {
-    export GNUPGHOME="${BATS_TEST_TMPDIR}/gnupg-$1"
-    install -d -m 700 "${GNUPGHOME}"
-    echo "pinentry-program $(command -v false)" >"${GNUPGHOME}/gpg-agent.conf"
     : >"${GITHUB_OUTPUT}"
     run -0 "${ROOT}/repo.sh"
-    gpgconf --kill all
-    keyring_deb="$(find "$(repo_dir)/pool" -name 'testrepo-keyring_*_all.deb' | LC_ALL=C sort | tail -n1)"
+    # the highest version, file names do not sort like versions
+    local deb
+    keyring_deb=""
+    while IFS= read -r deb; do
+        if [[ -z "${keyring_deb}" ]] ||
+            dpkg --compare-versions "$(dpkg-deb -f "${deb}" Version)" gt "$(dpkg-deb -f "${keyring_deb}" Version)"; then
+            keyring_deb="${deb}"
+        fi
+    done < <(find "$(repo_dir)/pool" -name 'testrepo-keyring_*_all.deb')
 }
 
 @test "keyring version follows key updates (new expiry date, new subkey)" {
@@ -1041,7 +1050,9 @@ same_version_keyring() {
     export SIGNING_KEY
     SIGNING_KEY="$(dated_key key export-secret-keys)"
     before="$(gpg --with-colons --list-sigs | sha256sum)"
+    socketdirs_before="$(socketdirs)"
     run -0 "${ROOT}/repo.sh"
+    socketdirs_after="$(socketdirs)"
 
     # no old signatures merged in: the keyring ships exactly the current key
     deb="$(find "$(repo_dir)/pool" -name 'testrepo-keyring_*_all.deb')"
@@ -1053,4 +1064,153 @@ same_version_keyring() {
     [[ "$(gpg --with-colons --list-sigs | sha256sum)" == "${before}" ]]
     [[ -z "$(gpg --list-secret-keys)" ]]
     [[ -z "$(find "${TMPDIR}" -type d -name gnupg)" ]]
+    # nor its agent socket dir
+    [[ "${socketdirs_after}" == "${socketdirs_before}" ]]
+}
+
+# agent socket dirs of non-default gnupg homes
+socketdirs() {
+    find "$(dirname "$(gpgconf --list-dirs socketdir)")" -mindepth 1 -maxdepth 1 -name 'd.*' 2>/dev/null | sort
+}
+
+# distributions file with a multi-line SignWith between other fields
+multiline_signwith_config() {
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nArchitectures: amd64\nSignWith: 0123456789ABCDEF\n FEDCBA9876543210\nComponents: main\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+}
+
+@test "replaces a multi-line SignWith" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    multiline_signwith_config
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::notice title=SignWith updated::"* ]]
+    dir="$(repo_dir)"
+    grep -qx "Architectures: amd64" "${dir}/dists/testrepo/Release"
+    grep -qx "Components: main" "${dir}/dists/testrepo/Release"
+    verify_signature "${dir}" testrepo "${dir}/gpg.key"
+    run ! grep -r FEDCBA9876543210 "${TMPDIR}"/tmp.*/.repo/testrepo/conf
+}
+
+@test "removes a multi-line SignWith when unsigned" {
+    export ALLOW_UNSIGNED="true"
+    multiline_signwith_config
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=SignWith removed::"* ]]
+    dir="$(repo_dir)"
+    grep -qx "Architectures: amd64" "${dir}/dists/testrepo/Release"
+    [[ ! -e "${dir}/dists/testrepo/InRelease" ]]
+}
+
+# two keys, then only the newer one: rotate_to_newer_key, sets bumped_version
+rotate_to_newer_key() {
+    # key 1 from 2020-01-01, key 2 from 2021-01-01 (UTC)
+    dated_gpg one 1577836800 --quick-gen-key "One <one@example.invalid>" ed25519 sign 20y
+    dated_gpg two 1609459200 --quick-gen-key "Two <two@example.invalid>" ed25519 sign 20y
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys one two)"
+    make_deb hello 1.0 amd64
+    run_signed both
+    reuse_state
+    SIGNING_KEY="$(dated_keys two)"
+    run_signed two
+    [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
+    bumped_version="$(dpkg-deb -f "${keyring_deb}" Version)"
+    [[ "${bumped_version}" == "1:2021-01-01.000001" ]]
+}
+
+@test "does not bump the keyring version again on a rerun" {
+    rotate_to_newer_key
+    reuse_state
+    run_signed rerun
+    [[ "${output}" != *"Keyring version bumped"* ]]
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(grep -c '^Package: testrepo-keyring$' "${packages}")" -eq 2 ]]
+    assert_package "${packages}" testrepo-keyring "${bumped_version}"
+}
+
+@test "limit 1 keeps only the bumped keyring version" {
+    export LIMIT=1
+    rotate_to_newer_key
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(grep -c '^Package: testrepo-keyring$' "${packages}")" -eq 1 ]]
+    assert_package "${packages}" testrepo-keyring "${bumped_version}"
+}
+
+@test "bumps the keyring version above a published date-only version" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    same_version_keyring keys
+    deb="$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*.deb')"
+    dpkg-deb -R "${deb}" "${BATS_TEST_TMPDIR}/date-only"
+    sed -i 's/^Version: .*/Version: 1:2030-01-01/' "${BATS_TEST_TMPDIR}/date-only/DEBIAN/control"
+    rm "${deb}"
+    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/date-only" "${IMPORT_DIR}/testrepo-keyring_2030-01-01_all.deb" >/dev/null
+    run_signed second
+    [[ "$(dpkg-deb -f "${keyring_deb}" Version)" == "1:2030-01-01.000001" ]]
+}
+
+@test "keys created in the same second get separate keyring files" {
+    dated_gpg first 1577836800 --quick-gen-key "First <first@example.invalid>" ed25519 sign 20y
+    dated_gpg second 1577836800 --quick-gen-key "Second <second@example.invalid>" ed25519 sign 20y
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys first second)"
+    run_signed same
+    mapfile -t files < <(dpkg-deb -c "${keyring_deb}" | grep -o 'testrepo-keyring-[^ ]*\.gpg$' | sort)
+    [[ "${#files[@]}" -eq 2 ]]
+    [[ " ${files[*]} " == *" testrepo-keyring-1577836800.gpg "* ]]
+    [[ " ${files[*]} " =~ \ testrepo-keyring-1577836800-[0-9A-F]{16}\.gpg\  ]]
+}
+
+@test "fails with a revoked signing key" {
+    dated_gpg revoked 1577836800 --quick-gen-key "Revoked <revoked@example.invalid>" ed25519 sign 20y
+    fpr="$(dated_key revoked fingerprint)"
+    # gpg creates a revocation certificate along with the key, ":" guards it against accidental import
+    sed 's/^:-----BEGIN/-----BEGIN/' "${BATS_TEST_TMPDIR}/dated-revoked/openpgp-revocs.d/${fpr}.rev" |
+        GNUPGHOME="${BATS_TEST_TMPDIR}/dated-revoked" gpg --batch --quiet --import 2>/dev/null
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys revoked)"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Unusable signing key::Key ${fpr} is expired, revoked or cannot sign"* ]]
+}
+
+@test "fails with a key that can only certify" {
+    dated_gpg cert 1577836800 --quick-gen-key "Cert <cert@example.invalid>" ed25519 cert 0
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys cert)"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Unusable signing key::Key $(dated_key cert fingerprint) is expired, revoked or cannot sign"* ]]
+}
+
+@test "warns if a signing key expires within 30 days" {
+    # created a year ago, expires in about 15 days
+    dated_gpg soon "$(($(date +%s) - 365 * 86400))" --quick-gen-key "Soon <soon@example.invalid>" ed25519 sign 380d
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys soon)"
+    run_signed soon
+    [[ "${output}" == *"::warning title=Signing key expires soon::Key $(dated_key soon fingerprint) can sign until"* ]]
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+}
+
+@test "warns if a signing subkey expires within 30 days, but not if another one lasts" {
+    dated_gpg subs "$(($(date +%s) - 365 * 86400))" --quick-gen-key "Subs <subs@example.invalid>" ed25519 cert 0
+    dated_gpg subs "$(($(date +%s) - 365 * 86400 + 1))" --quick-add-key "$(dated_key subs fingerprint)" ed25519 sign 380d
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys subs)"
+    run_signed short
+    [[ "${output}" == *"::warning title=Signing key expires soon::"* ]]
+    dated_gpg subs "$(($(date +%s) - 365 * 86400 + 2))" --quick-add-key "$(dated_key subs fingerprint)" ed25519 sign 0
+    SIGNING_KEY="$(dated_keys subs)"
+    run_signed lasting
+    [[ "${output}" != *"Signing key expires soon"* ]]
+}
+
+@test "warns if packages were imported, but no keyring package" {
+    export SIGNING_KEY="${PLAIN_KEY}" IMPORT_DIR="${BATS_TEST_TMPDIR}/import"
+    make_deb old 1.0 amd64 "${IMPORT_DIR}"
+    run_signed filtered
+    [[ "${output}" == *"::warning title=Published keyring package not imported::"* ]]
+    assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" old
 }

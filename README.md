@@ -23,7 +23,7 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | `signing-key-passphrase` | `false` | `n/a` | Passphrase for `signing-key` (if the key is protected), the same for all keys. Please use secrets! |
 | `allow-unsigned` | `false` | `false` | Set to `true` to explicitly publish an unsigned repo when `signing-key` is empty (no `SignWith`, no `gpg.key`, no keyring package). Without it, an empty `signing-key` fails the action. Not recommended, see [Unsigned repositories](#unsigned-repositories). |
 | `import-from-repo-url` | `false` | `n/a` | Import existing packages from this repo url. Workaround for immutable GH actions cache. |
-| `import-from-repo-regex` | `false` | `n/a` | Regex to apply to imported packages, e.g. filter for `^.*arm64.*\.deb`. |
+| `import-from-repo-regex` | `false` | `n/a` | Regex to apply to imported packages, e.g. filter for `^.*\(arm64\|all\)\.deb`. Keep the keyring package (`_all.deb`) for signed repos, see [Key rotation](#key-rotation). |
 | `import-from-repo-failure-allow` | `false` | `n/a` | Do not fail on import errors (e.g. first run). |
 | `maintainer` | `false` | `apt-repo-action@${GITHUB_REPOSITORY_OWNER}` | Package maintainer for keyring package (signed repos only). |
 | `homepage` | `false` | `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}` | Homepage for keyring package (signed repos only). |
@@ -68,6 +68,13 @@ APT accepts the repo as long as one signature comes from a key it trusts. To rep
 Only clients using the keyring package follow a rotation automatically. Clients that just copied `gpg.key` into
 `/etc/apt/trusted.gpg.d/` have to replace it manually, clients that skipped the transition period are locked out until
 they fetch the new key. The summary step of the [Usage Example](#usage-example) sets clients up with the keyring package.
+
+The version check needs the published keyring package: either use `import-from-repo-url` (and include the keyring package
+in `import-from-repo-regex`, it is an `_all.deb`), or keep the reprepro state in `scan-dir/.repo`. Otherwise removing a key
+republishes the same version with other keys, which clients never upgrade to. If packages were imported but no keyring
+package, the action warns about it. A key that can sign for less than 30 days produces a warning, an expired one fails the run.
+
+`SignWith` of an existing reprepro config in `scan-dir/.repo` is always set to the keys of `signing-key`.
 
 ## Development
 

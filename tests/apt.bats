@@ -3,6 +3,11 @@
 # every @test runs in its own subshell, exports are meant to be test-local
 # shellcheck disable=SC2030,SC2031
 
+teardown_file() {
+    load test_helper
+    cleanup_gnupg_homes "${BATS_FILE_TMPDIR}"
+}
+
 setup_file() {
     load test_helper
     require gpg gpgconf
@@ -196,4 +201,5 @@ trusted_keys() {
     APT_ROOT="${BATS_TEST_TMPDIR}/apt-stale"
     echo "deb http://127.0.0.1:${HTTP_PORT}/ testrepo main" >"${APT_ROOT}/etc/apt/sources.list"
     run ! apt_client update
+    [[ "${output}" == *"NO_PUBKEY $(dated_key two fingerprint | tail -c 17)"* ]]
 }
