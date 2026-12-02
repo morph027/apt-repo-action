@@ -507,22 +507,61 @@ EOF
     [[ -z "$(find "${dir}" -type d ! -perm -o+x)" ]]
 }
 
-@test "GITHUB_OUTPUT contains exactly dir and keyring (signed)" {
+@test "GITHUB_OUTPUT contains exactly the outputs (signed, defaults)" {
     export SIGNING_KEY="${PLAIN_KEY}"
     run -0 "${ROOT}/repo.sh"
     mapfile -t lines <"${GITHUB_OUTPUT}"
-    [[ "${#lines[@]}" -eq 2 ]]
+    [[ "${#lines[@]}" -eq 5 ]]
     [[ "${lines[0]}" == "dir=${TMPDIR}/"* ]]
     [[ "${lines[1]}" == "keyring=testrepo-keyring" ]]
+    [[ "${lines[2]}" == "repo-name=testrepo" ]]
+    [[ "${lines[3]}" == "codename=testrepo" ]]
+    [[ "${lines[4]}" == "components=main" ]]
 }
 
-@test "GITHUB_OUTPUT contains exactly dir and an empty keyring (unsigned)" {
-    export ALLOW_UNSIGNED="true"
+@test "GITHUB_OUTPUT contains exactly the outputs (unsigned, custom codename and components)" {
+    export ALLOW_UNSIGNED="true" CODENAME="noble" COMPONENTS="  main   contrib "
     run -0 "${ROOT}/repo.sh"
     mapfile -t lines <"${GITHUB_OUTPUT}"
-    [[ "${#lines[@]}" -eq 2 ]]
+    [[ "${#lines[@]}" -eq 5 ]]
     [[ "${lines[0]}" == "dir=${TMPDIR}/"* ]]
     [[ "${lines[1]}" == "keyring=" ]]
+    [[ "${lines[2]}" == "repo-name=testrepo" ]]
+    [[ "${lines[3]}" == "codename=noble" ]]
+    # normalized whitespace, usable as is in a sources.list line
+    [[ "${lines[4]}" == "components=main contrib" ]]
+}
+
+# the "Adding summary" step of the README usage example, fed with the outputs of a real run
+# readme_summary <page url>
+readme_summary() {
+    require yq
+    local script="${BATS_TEST_TMPDIR}/summary.sh"
+    sed -n '/^## Usage Example/,/^```$/p' "${ROOT}/README.md" | sed '1,/^```yaml$/d;$d' |
+        yq -r '.jobs.deploy.steps[] | select(.name == "Adding summary") | .run' >"${script}"
+    [[ -s "${script}" ]]
+    GITHUB_STEP_SUMMARY="${BATS_TEST_TMPDIR}/summary.md" PAGE_URL="$1" \
+        KEYRING="$(gh_output keyring)" REPO_NAME="$(gh_output repo-name)" \
+        CODENAME="$(gh_output codename)" COMPONENTS="$(gh_output components)" \
+        bash -eu "${script}"
+    cat "${BATS_TEST_TMPDIR}/summary.md"
+}
+
+@test "README summary step renders the APT setup from the outputs (signed)" {
+    export SIGNING_KEY="${PLAIN_KEY}" CODENAME="noble" COMPONENTS="main contrib"
+    run -0 "${ROOT}/repo.sh"
+    run -0 readme_summary "https://example.invalid/repo"
+    [[ "${output}" == *'sudo curl -sfLo /etc/apt/trusted.gpg.d/testrepo-keyring.asc https://example.invalid/repo/gpg.key'* ]]
+    [[ "${output}" == *'echo "deb https://example.invalid/repo/ noble main contrib" | sudo tee /etc/apt/sources.list.d/testrepo.list'* ]]
+    [[ "${output}" != *"trusted=yes"* ]]
+}
+
+@test "README summary step renders the APT setup from the outputs (unsigned)" {
+    export ALLOW_UNSIGNED="true"
+    run -0 "${ROOT}/repo.sh"
+    run -0 readme_summary "https://example.invalid/repo/"
+    [[ "${output}" == *'echo "deb [trusted=yes] https://example.invalid/repo/ testrepo main" | sudo tee /etc/apt/sources.list.d/testrepo.list'* ]]
+    [[ "${output}" != *"gpg.key"* ]]
 }
 
 @test "output dir only contains dists, pool and gpg.key" {

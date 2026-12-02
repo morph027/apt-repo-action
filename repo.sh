@@ -344,6 +344,12 @@ fi
 # See https://github.com/actions/upload-pages-artifact#example-permissions-fix-for-linux
 chmod -c -R +rX "${repodir}"
 
-echo "dir=${repodir}" >>"${GITHUB_OUTPUT}"
-# empty if unsigned
-echo "keyring=${signing_enabled:+${keyring_name}}" >>"${GITHUB_OUTPUT}"
+{
+    echo "dir=${repodir}"
+    # empty if unsigned
+    echo "keyring=${signing_enabled:+${keyring_name}}"
+    # effective values (defaults applied), e.g. for the APT source line of the repo
+    echo "repo-name=${repo_name}"
+    echo "codename=${codename}"
+    echo "components=${components}"
+} >>"${GITHUB_OUTPUT}"

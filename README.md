@@ -35,6 +35,11 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | ------ | ----------- |
 | `dir` | The directory containing the ready to deploy APT repo |
 | `keyring` | The name of the created keyring (empty if unsigned) |
+| `repo-name` | The repository name |
+| `codename` | The codename the packages were added to (`codename` input, defaults to `repo-name`) |
+| `components` | The space separated components (`components` input, defaults to `main`) |
+
+The outputs contain everything needed for the APT source of the repo, see the summary step in the [Usage Example](#usage-example).
 
 ## Unsigned repositories
 
@@ -89,6 +94,9 @@ jobs:
     outputs:
       artifact_id: ${{ steps.upload-artifact.outputs.artifact-id }}
       keyring: ${{ steps.create-apt-repo.outputs.keyring }}
+      repo-name: ${{ steps.create-apt-repo.outputs.repo-name }}
+      codename: ${{ steps.create-apt-repo.outputs.codename }}
+      components: ${{ steps.create-apt-repo.outputs.components }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -126,6 +134,9 @@ jobs:
       - name: Adding summary
         env:
           KEYRING: ${{ needs.build.outputs.keyring }}
+          REPO_NAME: ${{ needs.build.outputs.repo-name }}
+          CODENAME: ${{ needs.build.outputs.codename }}
+          COMPONENTS: ${{ needs.build.outputs.components }}
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: |
           PAGE_URL="${PAGE_URL%/}/"

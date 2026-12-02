@@ -94,6 +94,18 @@ outputs:
     description: >-
       Keyring name. Empty if the repository is unsigned.
     value: ${{ steps.create-apt-repo.outputs.keyring }}
+  repo-name:
+    description: >-
+      Repository name.
+    value: ${{ steps.create-apt-repo.outputs.repo-name }}
+  codename:
+    description: >-
+      Codename the packages were added to (codename input or repo-name).
+    value: ${{ steps.create-apt-repo.outputs.codename }}
+  components:
+    description: >-
+      Space separated components (components input or main).
+    value: ${{ steps.create-apt-repo.outputs.components }}
 runs:
   using: composite
   steps:
