@@ -2,6 +2,16 @@
 
 set -e
 
+# imported packages are kept apart from scan-dir (no clobbering of fresh builds, no leftovers for later steps),
+# repo.sh reads them from the same dir and prefers them over rebuilt packages with the same name/version/arch
+import_dir="${IMPORT_DIR:-${RUNNER_TEMP:-/tmp}/apt-repo-action-import}"
+if [[ "${import_dir}" == "/" ]]; then
+    echo "::error title=Invalid IMPORT_DIR::refusing to use / as import dir"
+    exit 1
+fi
+# always start empty, a previous run must not leak packages into this one
+rm -rf "${import_dir}"
+
 if [[ -z "${IMPORT_FROM_REPO}" ]]; then
     echo "::notice title=Skipping::Skipping import"
     exit 0
@@ -23,8 +33,6 @@ if grep -E -q -i 'failed|0 bytes will be downloaded' /tmp/mirror.log; then
 fi
 mapfile -t packages < <(find "${base_path}/mirror" -type f -regex "${IMPORT_FROM_REPO_REGEX:-^.*\.deb}")
 if [[ "${#packages[@]}" -gt 0 ]]; then
-    # into scan-dir, otherwise repo.sh does not pick them up
-    target_dir="${SCAN_DIR:-${PWD}}"
-    mkdir -p "${target_dir}"
-    cp -v "${packages[@]}" "${target_dir}"/
+    mkdir -p "${import_dir}"
+    cp -v "${packages[@]}" "${import_dir}"/
 fi

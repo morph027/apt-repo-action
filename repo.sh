@@ -11,6 +11,8 @@ set -u
 repo_name="${REPO_NAME}"
 set +u
 scan_dir="${SCAN_DIR:-${PWD}}"
+# packages imported by import.sh, kept apart from scan-dir
+import_dir="${IMPORT_DIR:-${RUNNER_TEMP:-/tmp}/apt-repo-action-import}"
 keyring_name="${KEYRING_NAME:-${repo_name}}-keyring"
 origin="${ORIGIN:-${repo_name}}"
 suite="${SUITE:-${repo_name}}"
@@ -194,11 +196,80 @@ else
     rm -f "${tmpdir}/.repo/gpg.key"
 fi
 
-# add packages, the freshly built keyring package first
-mapfile -t packages < <(find "${scan_dir}" -type f -regex '^.*\.\(deb\|dsc\)' | sort)
+# add packages, in order of precedence for the same name/version/arch:
+# 1. imported (already published, pool files must not change under the same name)
+# 2. the freshly built keyring package
+# 3. scan-dir
+find_packages() {
+    if [[ -d "$1" ]]; then
+        find "$1" -type f -regex '^.*\.\(deb\|dsc\)' | LC_ALL=C sort
+    fi
+}
+mapfile -t imported_packages < <(find_packages "${import_dir}")
+mapfile -t scanned_packages < <(find_packages "${scan_dir}")
+packages=("${imported_packages[@]}")
 if [[ -n "${signing_enabled}" ]]; then
-    packages=("${keyring_debs[@]}" "${packages[@]}")
+    packages+=("${keyring_debs[@]}")
 fi
+packages+=("${scanned_packages[@]}")
+
+# override file configured for the codename: override_file <DebOverride|DscOverride>
+override_file() {
+    local dist_conf file
+    for dist_conf in "${dist_confs[@]}"; do
+        file="$(awk -v codename="${codename}" -v key="${1,,}" '
+            function flush() { if (cn == codename && ov != "") print ov; cn = ""; ov = "" }
+            /^[[:space:]]*$/ { flush(); next }
+            /^[^[:space:]#][^:]*:/ {
+                k = tolower(substr($0, 1, index($0, ":") - 1))
+                v = substr($0, index($0, ":") + 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                if (k == "codename") cn = v
+                if (k == key) ov = v
+            }
+            END { flush() }
+        ' "${dist_conf}")"
+        if [[ -n "${file}" ]]; then
+            if [[ "${file}" != /* ]]; then
+                file="${conf_dir}/${file}"
+            fi
+            echo "${file}"
+            return
+        fi
+    done
+}
+deb_override="$(override_file DebOverride)"
+
+# does the override file set this field for the package? override_has_field <file> <package> <field>
+# like reprepro: explicit package entries win, otherwise the first matching pattern applies
+override_has_field() {
+    local file="$1" pkg="$2" field="${3,,}" name key _ explicit="" pattern=""
+    [[ -n "${file}" && -f "${file}" ]] || return 1
+    while read -r name key _ || [[ -n "${name}" ]]; do
+        if [[ "${name}" == "${pkg}" ]]; then
+            explicit=1
+            [[ "${key,,}" == "${field}" ]] && return 0
+        fi
+    done <"${file}"
+    [[ -z "${explicit}" ]] || return 1
+    while read -r name key _ || [[ -n "${name}" ]]; do
+        [[ "${name}" == \#* || "${name}" != *[\*\[\?]* ]] && continue
+        # shellcheck disable=SC2053
+        if [[ -z "${pattern}" && "${pkg}" == ${name} ]]; then
+            pattern="${name}"
+        fi
+        if [[ -n "${pattern}" && "${name}" == "${pattern}" && "${key,,}" == "${field}" ]]; then
+            return 0
+        fi
+    done <"${file}"
+    return 1
+}
+
+# section/priority inputs only fill fields neither the package nor the override file sets
+# needs_fallback <Section|Priority> <input value> <current value> <override file> <package name>
+needs_fallback() {
+    [[ -n "$2" && -z "$3" ]] && ! override_has_field "$4" "$5" "$1"
+}
 
 includedebs=()
 includedebs_s=()
@@ -241,24 +312,27 @@ for package in "${packages[@]}"; do
             continue
         fi
     fi
-    # same package found multiple times (e.g. in several dirs)
+    # same package found multiple times (e.g. imported and rebuilt, or in several dirs), the first one wins
     package_key="${package_name} ${package_version} ${package_arch}"
     if [[ -n "${seen_packages[${package_key}]:-}" ]]; then
         printf "\e[0;32mOK\e[0m\n"
+        if ! cmp -s "${seen_packages[${package_key}]}" "${package}"; then
+            echo "::warning title=Package not replaced::${package##*/} differs from ${seen_packages[${package_key}]##*/} with the same name, version and architecture, keeping ${seen_packages[${package_key}]}. Bump the version to publish a changed package."
+        fi
         continue
     fi
-    seen_packages["${package_key}"]=1
+    seen_packages["${package_key}"]="${package}"
     printf "\e\033[0;38;5;166mAdding\e[0m\n"
     if [ "${package##*.}" == "dsc" ]; then
         includedscs+=("${package}")
         continue
     fi
-    # section/priority inputs only fill fields missing in the package, they never override existing values
+    # section/priority inputs only fill fields neither the package nor the override file sets
     fallback=""
-    if [[ -n "${section}" && -z "$(dpkg -f "${package}" Section)" ]]; then
+    if needs_fallback Section "${section}" "$(dpkg -f "${package}" Section)" "${deb_override}" "${package_name}"; then
         fallback+="S"
     fi
-    if [[ -n "${priority}" && -z "$(dpkg -f "${package}" Priority)" ]]; then
+    if needs_fallback Priority "${priority}" "$(dpkg -f "${package}" Priority)" "${deb_override}" "${package_name}"; then
         fallback+="P"
     fi
     case "${fallback}" in
@@ -286,21 +360,26 @@ includedeb -S "${section}" -- "${includedebs_s[@]}"
 includedeb -P "${priority}" -- "${includedebs_p[@]}"
 includedeb -S "${section}" -P "${priority}" -- "${includedebs_sp[@]}"
 
-# .dsc files never contain section/priority, reprepro can only guess them from the sources
-dsc_options=()
-if [[ -n "${section}" ]]; then
-    dsc_options+=(-S "${section}")
-fi
-if [[ -n "${priority}" ]]; then
-    dsc_options+=(-P "${priority}")
-fi
+# .dsc files never contain section/priority. reprepro takes them from DscOverride or guesses them
+# from the sources, the inputs are only used for what reprepro reports as missing.
 for includedsc in "${includedscs[@]}"; do
-    "${reprepro[@]}" \
-        "${dsc_options[@]}" \
-        -vvv \
-        includedsc \
-        "${codename}" \
-        "${includedsc}"
+    dsc_status=0
+    "${reprepro[@]}" -vvv includedsc "${codename}" "${includedsc}" >"${tmpdir}/includedsc.log" 2>&1 || dsc_status=$?
+    cat "${tmpdir}/includedsc.log"
+    if [[ "${dsc_status}" -eq 0 ]]; then
+        continue
+    fi
+    dsc_options=()
+    if [[ -n "${section}" ]] && grep -qi 'no section' "${tmpdir}/includedsc.log"; then
+        dsc_options+=(-S "${section}")
+    fi
+    if [[ -n "${priority}" ]] && grep -qi 'no priority' "${tmpdir}/includedsc.log"; then
+        dsc_options+=(-P "${priority}")
+    fi
+    if [[ "${#dsc_options[@]}" -eq 0 ]]; then
+        exit "${dsc_status}"
+    fi
+    "${reprepro[@]}" "${dsc_options[@]}" -vvv includedsc "${codename}" "${includedsc}"
 done
 
 checkpool_status=0

@@ -52,15 +52,17 @@ serve_source_repo() {
     [[ "${output}" == *"::notice title=Skipping::Skipping import"* ]]
 }
 
-@test "imports packages from an existing repo" {
+@test "imports packages from an existing repo into the import dir" {
     require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run -0 "${ROOT}/import.sh"
-    [[ -f hello_1.0_amd64.deb ]]
-    [[ -f noarch_1.0_all.deb ]]
-    [[ ! -e hello_1.0_arm64.deb ]]
+    [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
+    [[ -f "${IMPORT_DIR}/noarch_1.0_all.deb" ]]
+    [[ ! -e "${IMPORT_DIR}/hello_1.0_arm64.deb" ]]
+    # scan-dir and working directory stay untouched
+    [[ -z "$(find "${SCAN_DIR}" -name '*.deb')" ]]
 }
 
 @test "imports multiple architectures" {
@@ -70,8 +72,8 @@ serve_source_repo() {
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main
 deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run -0 "${ROOT}/import.sh"
-    [[ -f hello_1.0_amd64.deb ]]
-    [[ -f hello_1.0_arm64.deb ]]
+    [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
+    [[ -f "${IMPORT_DIR}/hello_1.0_arm64.deb" ]]
 }
 
 @test "filters imported packages with import-from-repo-regex" {
@@ -80,8 +82,8 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main" IMPORT_FROM_REPO_REGEX='^.*/hello_.*\.deb'
     run -0 "${ROOT}/import.sh"
-    [[ -f hello_1.0_amd64.deb ]]
-    [[ ! -e noarch_1.0_all.deb ]]
+    [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
+    [[ ! -e "${IMPORT_DIR}/noarch_1.0_all.deb" ]]
 }
 
 @test "fails on an unreachable repo" {
@@ -96,7 +98,14 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${port}/ testrepo main" IMPORT_FROM_REPO_FAILURE_ALLOW="true"
     run -0 "${ROOT}/import.sh"
-    [[ -z "$(find . -name '*.deb')" ]]
+    [[ -z "$(find "${IMPORT_DIR}" "${SCAN_DIR}" -name '*.deb' 2>/dev/null)" ]]
+}
+
+@test "clears packages of a previous import, also when skipping" {
+    mkdir -p "${IMPORT_DIR}"
+    touch "${IMPORT_DIR}/stale_1.0_amd64.deb"
+    run -0 "${ROOT}/import.sh"
+    [[ ! -e "${IMPORT_DIR}" ]]
 }
 
 @test "rebuilds a signed repo from an imported one and adds new packages" {
@@ -109,18 +118,47 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
 
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run -0 "${ROOT}/import.sh"
-    [[ -n "$(find . -maxdepth 1 -name 'testrepo-keyring_*.deb')" ]]
+    imported_keyring="$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*.deb')"
+    [[ -f "${imported_keyring}" ]]
 
     make_deb hello 2.0 amd64
     run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Package not replaced"* ]]
     dir="$(repo_dir)"
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
     packages="${dir}/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello 1.0
     assert_package "${packages}" hello 2.0
     assert_package "${packages}" noarch 1.0
-    # imported keyring package and the freshly built one are identical (reproducible), so only one entry
     [[ "$(grep -c '^Package: testrepo-keyring$' "${packages}")" -eq 1 ]]
+    # the rebuilt keyring package is byte-identical to the published one (reproducible)
+    mapfile -t rebuilt_keyrings < <(find "${TMPDIR}" -path '*/keyring/testrepo-keyring_*.deb')
+    [[ "${#rebuilt_keyrings[@]}" -ge 2 ]]
+    for rebuilt_keyring in "${rebuilt_keyrings[@]}"; do
+        cmp "${imported_keyring}" "${rebuilt_keyring}"
+    done
+    cmp "${imported_keyring}" "$(find "${dir}/pool" -name 'testrepo-keyring_*.deb')"
+}
+
+@test "keeps the published package over a rebuild with the same name, version and architecture" {
+    require apt-mirror
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
+    run -0 "${ROOT}/import.sh"
+
+    # rebuild hello 1.0 with different content, sorting first within scan-dir
+    echo changed >>"${BATS_TEST_TMPDIR}/build/hello_1.0_amd64/usr/share/doc/hello/README"
+    mkdir -p "${SCAN_DIR}/0"
+    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/build/hello_1.0_amd64" "${SCAN_DIR}/0/hello_1.0_amd64.deb" >/dev/null
+    rebuilt_sha="$(sha256sum "${SCAN_DIR}/0/hello_1.0_amd64.deb" | cut -d' ' -f1)"
+    run ! cmp -s "${IMPORT_DIR}/hello_1.0_amd64.deb" "${SCAN_DIR}/0/hello_1.0_amd64.deb"
+
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    cmp "${IMPORT_DIR}/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
+    # the rebuild in scan-dir is left alone
+    [[ "$(sha256sum "${SCAN_DIR}/0/hello_1.0_amd64.deb" | cut -d' ' -f1)" == "${rebuilt_sha}" ]]
 }
 
 @test "rebuilds an unsigned repo from an imported signed one without its keyring" {
@@ -142,18 +180,34 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     [[ ! -e "${dir}/gpg.key" ]]
 }
 
-@test "imports into scan-dir with spaces when it differs from the working directory" {
+@test "works with spaces in the import dir and a scan-dir different from the working directory" {
     require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    export SCAN_DIR="${BATS_TEST_TMPDIR}/scan with space"
-    mkdir -p "${BATS_TEST_TMPDIR}/cwd"
+    export IMPORT_DIR="${BATS_TEST_TMPDIR}/import with space" SCAN_DIR="${BATS_TEST_TMPDIR}/scan with space"
+    mkdir -p "${BATS_TEST_TMPDIR}/cwd" "${SCAN_DIR}"
     cd "${BATS_TEST_TMPDIR}/cwd"
     run -0 "${ROOT}/import.sh"
-    [[ -f "${SCAN_DIR}/hello_1.0_amd64.deb" ]]
+    [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
     [[ -z "$(ls -A "${BATS_TEST_TMPDIR}/cwd")" ]]
 
+    make_deb new 1.0 amd64
     run -0 "${ROOT}/repo.sh"
-    assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" hello 1.0
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    assert_package "${packages}" hello 1.0
+    assert_package "${packages}" new 1.0
+}
+
+@test "fails with a missing scan-dir even if packages were imported" {
+    require apt-mirror
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
+    export SCAN_DIR="${BATS_TEST_TMPDIR}/typo"
+    run -0 "${ROOT}/import.sh"
+    [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
+    [[ ! -e "${SCAN_DIR}" ]]
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Missing scan-dir::"* ]]
 }

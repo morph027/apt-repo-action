@@ -53,6 +53,8 @@ common_setup() {
 
     export SCAN_DIR="${BATS_TEST_TMPDIR}/scan"
     mkdir -p "${SCAN_DIR}"
+    # packages of import.sh, read by repo.sh
+    export IMPORT_DIR="${BATS_TEST_TMPDIR}/import"
     cd "${SCAN_DIR}" || return 1
 }
 
@@ -100,14 +102,19 @@ EOF
 }
 
 # build a minimal native source package (.dsc + .tar.gz) without dpkg-source:
-# make_dsc <name> <version> [dest dir]
-# like every .dsc it carries no Section/Priority, and its debian/control has none either
+# make_dsc <name> <version> [dest dir] [extra fields of the source stanza in debian/control]
+# like every .dsc it carries no Section/Priority, its debian/control only has the given extra fields
 make_dsc() {
-    local name="$1" version="$2" dest="${3:-${SCAN_DIR}}"
+    local name="$1" version="$2" dest="${3:-${SCAN_DIR}}" fields="${4:-}"
     local build="${BATS_TEST_TMPDIR}/build/${name}-${version}" tarball="${name}_${version}.tar.gz"
     mkdir -p "${build}/debian/source" "${dest}"
-    printf 'Source: %s\nMaintainer: Test <test@example.invalid>\n\nPackage: %s\nArchitecture: all\nDescription: %s test package\n' \
-        "${name}" "${name}" "${name}" >"${build}/debian/control"
+    {
+        echo "Source: ${name}"
+        if [[ -n "${fields}" ]]; then
+            echo "${fields}"
+        fi
+        printf 'Maintainer: Test <test@example.invalid>\n\nPackage: %s\nArchitecture: all\nDescription: %s test package\n' "${name}" "${name}"
+    } >"${build}/debian/control"
     printf '%s (%s) unstable; urgency=medium\n\n  * test\n\n -- Test <test@example.invalid>  Tue, 01 Dec 2026 00:00:00 +0000\n' \
         "${name}" "${version}" >"${build}/debian/changelog"
     echo "3.0 (native)" >"${build}/debian/source/format"

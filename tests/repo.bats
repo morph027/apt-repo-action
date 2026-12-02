@@ -688,3 +688,52 @@ stanza_field() {
     run ! "${ROOT}/repo.sh"
     [[ "${output}" == *"No section and no priority for 'srcpkg'"* ]]
 }
+
+@test "section/priority never override the override file" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" OVERRIDE="${BATS_TEST_TMPDIR}/override.testrepo"
+    printf 'bare Section games\n' >"${OVERRIDE}"
+    make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
+    run -0 "${ROOT}/repo.sh"
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
+    # not set by the override file, so the input fills it
+    [[ "$(stanza_field "${packages}" bare Priority)" == "extra" ]]
+}
+
+@test "section/priority respect override file patterns like reprepro" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" OVERRIDE="${BATS_TEST_TMPDIR}/override.testrepo"
+    # first matching pattern wins, explicit entries disable patterns for that package
+    printf '# comment\nb* Priority important\nba* Section games\nboth Section admin\n' >"${OVERRIDE}"
+    make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
+    make_deb both 1.0 amd64 "${SCAN_DIR}" ""
+    run -0 "${ROOT}/repo.sh"
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(stanza_field "${packages}" bare Section)" == "utils" ]]
+    [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
+    [[ "$(stanza_field "${packages}" both Section)" == "admin" ]]
+    [[ "$(stanza_field "${packages}" both Priority)" == "extra" ]]
+}
+
+@test "section/priority respect an override file of an existing config" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: other\nComponents: main\nArchitectures: amd64\n\nCodename: testrepo\nComponents: main\nArchitectures: amd64\ndeboverride: my-override\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    printf 'bare Section games\nbare Priority important\n' >"${SCAN_DIR}/.repo/testrepo/conf/my-override"
+    make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
+    run -0 "${ROOT}/repo.sh"
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
+    [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
+}
+
+@test "section/priority never override what reprepro finds for a source package" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" ARCHITECTURES="amd64 source"
+    make_dsc srcpkg 1.0 "${SCAN_DIR}" "Section: games
+Priority: important"
+    run -0 "${ROOT}/repo.sh"
+    sources="${BATS_TEST_TMPDIR}/Sources"
+    gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" >"${sources}"
+    [[ "$(stanza_field "${sources}" srcpkg Section)" == "games" ]]
+    [[ "$(stanza_field "${sources}" srcpkg Priority)" == "important" ]]
+}

@@ -1,4 +1,8 @@
 ---
+ci:
+  # needs mise, bats and podman, runs locally only
+  skip:
+    - mise-test
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
