@@ -775,15 +775,16 @@ Priority: important"
 
 @test "section/priority fill fields the override file sets with wrong case (reprepro ignores those)" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" OVERRIDE="${BATS_TEST_TMPDIR}/override.testrepo"
-    printf 'bare section games\nbare PRIORITY important\n' >"${OVERRIDE}"
+    printf '# section in a comment\nbare section games\nbare PRIORITY important\n' >"${OVERRIDE}"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
     run -0 "${ROOT}/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "utils" ]]
     [[ "$(stanza_field "${packages}" bare Priority)" == "extra" ]]
     # likely typos are reported
-    [[ "${output}" == *"::warning title=Override field ignored::"*"1: bare section games"* ]]
-    [[ "${output}" == *"::warning title=Override field ignored::"*"2: bare PRIORITY important"* ]]
+    [[ "${output}" == *"::warning title=Override field ignored::"*"2: bare section games"* ]]
+    [[ "${output}" == *"::warning title=Override field ignored::"*"3: bare PRIORITY important"* ]]
+    [[ "${output}" != *"1: # section"* ]]
 }
 
 @test "section/priority respect override files referenced with +b/, +o/, +c/, ./ and ~/" {
@@ -939,4 +940,28 @@ same_version_keyring() {
     export ALLOW_UNSIGNED="true" IMPORT_DIR="${BATS_TEST_TMPDIR}/does-not-exist"
     run -1 "${ROOT}/repo.sh"
     [[ "${output}" == *"::error title=Missing import dir::"* ]]
+}
+
+@test "signs with a fresh keyring, GNUPGHOME is neither used nor touched" {
+    # 2020-01-01 00:00:00 and 2021-06-01 12:00:00 UTC
+    dated_gpg key 1577836800 --quick-gen-key "Dated <dated@example.invalid>" ed25519 sign 20y
+    fpr="$(dated_key key fingerprint)"
+    # e.g. a persistent self-hosted runner: the environment keyring has the key with its old self-signature
+    gpg --batch --quiet --import <(dated_key key export)
+    dated_gpg key 1622548800 --quick-set-expire "${fpr}" 0
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_key key export-secret-keys)"
+    before="$(gpg --with-colons --list-sigs | sha256sum)"
+    run -0 "${ROOT}/repo.sh"
+
+    # no old signatures merged in: the keyring ships exactly the current key
+    deb="$(find "$(repo_dir)/pool" -name 'testrepo-keyring_*_all.deb')"
+    [[ "$(dpkg-deb -f "${deb}" Version)" == "1:2021-06-01.120000" ]]
+    dpkg-deb -x "${deb}" "${BATS_TEST_TMPDIR}/keyring"
+    cmp "${BATS_TEST_TMPDIR}/keyring/etc/apt/trusted.gpg.d/testrepo-keyring-1577836800.gpg" <(dated_key key export)
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+    # the environment keyring is unchanged and got no secret key, the temporary keyring is gone
+    [[ "$(gpg --with-colons --list-sigs | sha256sum)" == "${before}" ]]
+    [[ -z "$(gpg --list-secret-keys)" ]]
+    [[ -z "$(find "${TMPDIR}" -type d -name gnupg)" ]]
 }

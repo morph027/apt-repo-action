@@ -12,9 +12,9 @@
 set -euo pipefail
 
 tool="${0##*/}"
-# pinned for reproducible tests, update with:
-# podman pull registry.gitlab.com/packaging/utils:latest && podman image inspect --format '{{.Digest}}' registry.gitlab.com/packaging/utils:latest
-image="${CONTAINER_TOOL_IMAGE:-registry.gitlab.com/packaging/utils@sha256:5ec05c75d277bd603aac19b26158c4cce19d1a1c8bc1ce3f4a0012008c3884cf}"
+# pinned (multi-arch index digest) for reproducible tests, update with:
+# skopeo inspect --format '{{.Digest}}' docker://registry.gitlab.com/packaging/utils:latest
+image="${CONTAINER_TOOL_IMAGE:-registry.gitlab.com/packaging/utils@sha256:371bf4db215e9aef18624a8613b2730fdf446112e2f0daef2ad2cd2617880958}"
 
 args=(
     run --rm --pull=missing

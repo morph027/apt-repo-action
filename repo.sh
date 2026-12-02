@@ -67,10 +67,16 @@ else
 fi
 
 if [[ -n "${signing_enabled}" ]]; then
-    # import signing key, create keyring package
-    gnupg_home="${GNUPGHOME:-${HOME}/.gnupg}"
-    install -d -m 700 "${gnupg_home}"
-    echo "allow-preset-passphrase" >>"${gnupg_home}/gpg-agent.conf"
+    # import signing key into a fresh keyring: no old signatures merge into the exported key and neither
+    # secret key nor cached passphrase stay behind (e.g. on persistent self-hosted runners)
+    export GNUPGHOME="${tmpdir}/gnupg"
+    install -d -m 700 "${GNUPGHOME}"
+    {
+        echo "allow-preset-passphrase"
+        # never ask interactively, a missing or wrong passphrase has to fail
+        echo "pinentry-program $(type -P false)"
+    } >"${GNUPGHOME}/gpg-agent.conf"
+    trap 'gpgconf --kill all >/dev/null 2>&1 || true; rm -rf "${tmpdir}/gnupg"' EXIT
     gpg --batch --import <<<"${SIGNING_KEY}" 2>&1 | tee "${tmpdir}/gpg.log"
     mapfile -t fingerprints < <(grep -o "key [0-9A-Z]*:" "${tmpdir}/gpg.log" | sort -u | grep -o "[0-9A-Z]*" | tail -n1)
     if [[ "${#fingerprints[@]}" -eq 0 ]]; then
@@ -265,7 +271,7 @@ warn_override_case() {
     [[ -n "${file}" && -f "${file}" ]] || return 0
     while read -r line; do
         echo "::warning title=Override field ignored::${file##*/.repo/}:${line} is ignored by reprepro for the section/priority, use Section or Priority."
-    done < <(awk 'tolower($2) ~ /^(section|priority)$/ && $2 !~ /^(Section|Priority)$/ { print NR ": " $0 }' "${file}")
+    done < <(awk '$1 !~ /^#/ && tolower($2) ~ /^(section|priority)$/ && $2 !~ /^(Section|Priority)$/ { print NR ": " $0 }' "${file}")
 }
 warn_override_case "${deb_override}"
 warn_override_case "$(override_file DscOverride)"

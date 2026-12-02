@@ -10,7 +10,8 @@ description: ${REPO_NAME} keyring
 section: ${KEYRING_SECTION}
 priority: ${KEYRING_PRIORITY}
 homepage: ${HOMEPAGE}
-# RFC3339 timestamp of the newest key's creation date
+# RFC3339 timestamp of the newest key material (keys, subkeys, signatures),
+# same as the version
 mtime: ${KEYRING_MTIME}
 # flow sequence of {src: ..., dst: ...} entries, keeps this template valid YAML
 contents: ${KEYRING_CONTENTS}

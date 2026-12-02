@@ -159,8 +159,9 @@ Due to current cache limitations ([A cache today is immutable and cannot be upda
 reprepro database between workflow runs. To keep the current packages, you can set `import-from-repo-url` which will trigger an `apt-mirror` process on the existing repo before re-building the repo.
 
 Imported packages are kept in a fresh temporary directory (below `${RUNNER_TEMP}`), `scan-dir` is not touched. apt-mirror runs in a
-temporary directory too, which is removed afterwards. To keep and reuse a mirror instead, set the `APT_MIRROR_BASE_PATH` environment
-variable.
+temporary directory too, which is removed afterwards. To keep the mirror instead, set the `APT_MIRROR_BASE_PATH` environment
+variable. Do not reuse such a mirror for later runs: apt-mirror does not delete files that were removed from the repo, they would be
+imported and published again.
 
 If a package with the same name, version and architecture is both imported and found in `scan-dir`, the published (imported) one is
 kept and a warning is shown, so published pool files never change under the same name. Bump the version to publish a changed package.
