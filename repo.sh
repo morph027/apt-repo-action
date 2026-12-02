@@ -80,7 +80,9 @@ if [[ -n "${signing_enabled}" ]]; then
     for fingerprint in "${fingerprints[@]}"; do
         keygrip="$(gpg --list-secret-keys --with-keygrip "${fingerprint}" | grep -m1 'Keygrip =' | grep -Eo "[0-9A-Z]{40}")"
         if [[ -n "${SIGNING_KEY_PASSPHRASE}" ]]; then
-            "$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase" --verbose --preset --passphrase "${SIGNING_KEY_PASSPHRASE}" "${keygrip}"
+            # passphrase via stdin (printf is a builtin), never as argument visible in the process list
+            printf '%s' "${SIGNING_KEY_PASSPHRASE}" |
+                "$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase" --verbose --preset "${keygrip}"
         fi
         IFS=':' read -r -a pub < <(gpg --list-keys --with-colons "${fingerprint}" | grep pub --color=never)
         creation_date="${pub[5]}"

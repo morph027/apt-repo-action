@@ -67,9 +67,10 @@ common_teardown() {
 gen_key() {
     local name="$1" passphrase="${2:-}" home="${BATS_FILE_TMPDIR}/keygen-$1"
     install -d -m 700 "${home}"
-    GNUPGHOME="${home}" gpg --batch --quiet --pinentry-mode loopback --passphrase "${passphrase}" \
+    # passphrase via stdin, it may start with a dash
+    printf '%s' "${passphrase}" | GNUPGHOME="${home}" gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 0 \
         --quick-gen-key "Test ${name} <${name}@example.invalid>" ed25519 sign never
-    GNUPGHOME="${home}" gpg --batch --quiet --pinentry-mode loopback --passphrase "${passphrase}" \
+    printf '%s' "${passphrase}" | GNUPGHOME="${home}" gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 0 \
         --armor --export-secret-keys >"${BATS_FILE_TMPDIR}/${name}.asc"
     GNUPGHOME="${home}" gpgconf --kill all
 }

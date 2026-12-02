@@ -3,11 +3,15 @@
 # every @test runs in its own subshell, exports are meant to be test-local
 # shellcheck disable=SC2030,SC2031
 
+# shell and option special characters, must survive the way to gpg-preset-passphrase unchanged
+# shellcheck disable=SC2016
+PROTECTED_PASSPHRASE='-s3cr3t pass "q" '\''x'\'' $HOME \ end'
+
 setup_file() {
     load test_helper
     require gpg gpgconf
     gen_key plain
-    gen_key protected "s3cr3t pass"
+    gen_key protected "${PROTECTED_PASSPHRASE}"
 }
 
 setup() {
@@ -104,13 +108,44 @@ teardown() {
 }
 
 @test "creates a signed repo with a passphrase-protected key" {
-    export SIGNING_KEY="${PROTECTED_KEY}" SIGNING_KEY_PASSPHRASE="s3cr3t pass"
+    export SIGNING_KEY="${PROTECTED_KEY}" SIGNING_KEY_PASSPHRASE="${PROTECTED_PASSPHRASE}"
     make_deb hello 1.0 amd64
     run -0 "${ROOT}/repo.sh"
 
     dir="$(repo_dir)"
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
     assert_package "${dir}/dists/testrepo/main/binary-amd64/Packages" hello 1.0
+}
+
+@test "never passes the passphrase as command line argument" {
+    export SIGNING_KEY="${PROTECTED_KEY}" SIGNING_KEY_PASSPHRASE="${PROTECTED_PASSPHRASE}"
+    # shim gpgconf, so repo.sh runs a logging gpg-preset-passphrase wrapper
+    local shim="${BATS_TEST_TMPDIR}/shim" real_gpgconf real_libexec
+    real_gpgconf="$(command -v gpgconf)"
+    real_libexec="$(gpgconf --list-dirs libexecdir)"
+    mkdir -p "${shim}/bin" "${shim}/libexec"
+    cat >"${shim}/bin/gpgconf" <<EOF
+#!/bin/bash
+if [[ "\$*" == "--list-dirs libexecdir" ]]; then
+    echo "${shim}/libexec"
+    exit 0
+fi
+exec "${real_gpgconf}" "\$@"
+EOF
+    cat >"${shim}/libexec/gpg-preset-passphrase" <<EOF
+#!/bin/bash
+printf '%s\n' "\$@" >>"${shim}/args.log"
+exec "${real_libexec}/gpg-preset-passphrase" "\$@"
+EOF
+    chmod +x "${shim}/bin/gpgconf" "${shim}/libexec/gpg-preset-passphrase"
+    make_deb hello 1.0 amd64
+    PATH="${shim}/bin:${PATH}" run -0 "${ROOT}/repo.sh"
+
+    # the wrapper was used, the passphrase still worked, but never showed up in the arguments
+    [[ -s "${shim}/args.log" ]]
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+    run ! grep -F -- "${PROTECTED_PASSPHRASE}" "${shim}/args.log"
+    run ! grep -F -- "s3cr3t" "${shim}/args.log"
 }
 
 @test "fails with a passphrase-protected key but no passphrase" {
