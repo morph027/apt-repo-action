@@ -91,7 +91,8 @@ the package index of `published-url` (defaults to the first URL of `import-from-
 `base_url` output of `actions/configure-pages` as in the [Usage Example](#usage-example). If the published repo does not exist yet
 (first run) or cannot be fetched, the check is skipped with a notice or warning. Source packages are not checked.
 
-For signed repos the index is only used if its `Release` is signed by a key of `signing-key`, and the `Packages` indexes have to
+For signed repos the index is only used if its `Release` carries a good signature of a currently valid (not expired or revoked)
+signing key or subkey of `signing-key`, and the `Packages` indexes have to
 match the hashes in `Release`, as downloaded packages end up in the new, signed repo. A published keyring package is only
 republished if it ships exactly the current keys. Use an `https://` URL, `http://` gives a warning, redirects from `https://` must
 stay on `https://`. The age of the published `Release` is not checked: someone able to write to the published site (or to intercept
@@ -218,7 +219,8 @@ The keyring package version is derived from the newest timestamp of the signing 
 signature, revocation, added key). If the keys differ from the newest published keyring package but the version would not be higher
 (e.g. after removing a key or key material), the published version plus one second is used instead, so clients always get the change.
 The version keeps the epoch of the published one (normally `1:`); if the published version has another format (e.g. set manually)
-and cannot be exceeded otherwise, the epoch is raised.
+and cannot be exceeded otherwise, the epoch is raised. As pool file names do not contain the epoch, a time already used by a
+published keyring in another epoch is skipped.
 If the keys are unchanged, the published version is kept: if only package metadata differs (`maintainer`, `homepage`, `section`,
 `priority` or the nfpm version), the published keyring package stays with a notice, those changes are published with the next key update.
 

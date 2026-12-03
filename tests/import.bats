@@ -605,3 +605,48 @@ subkey_signing_key() {
     run -0 "${ROOT}/repo.sh"
     [[ "${output}" == *"lists no Components or Architectures, published packages are not checked"* ]]
 }
+
+# fingerprint of the first subkey of a dated key: dated_subkey <name>
+dated_subkey() {
+    GNUPGHOME="${BATS_TEST_TMPDIR}/dated-$1" gpg --with-colons --with-subkey-fingerprints --list-keys |
+        awk -F: '$1 == "sub" { want = 1; next } $1 == "fpr" && want { print $10; exit }'
+}
+
+# publish with a subkey-signed key, then make that subkey unusable (revoke|expire) and add a new signing subkey
+published_with_unusable_subkey() {
+    subkey_signing_key sub 1577836800
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys sub)"
+    serve_source_repo
+    gpgconf --kill all
+    local fpr subkey home="${BATS_TEST_TMPDIR}/dated-sub"
+    fpr="$(dated_key sub fingerprint)"
+    subkey="$(dated_subkey sub)"
+    case "$1" in
+    revoke)
+        printf 'key %s\nrevkey\ny\n0\n\ny\nsave\n' "${subkey}" |
+            GNUPGHOME="${home}" gpg --batch --command-fd 0 --pinentry-mode loopback --passphrase '' --edit-key "${fpr}" 2>/dev/null
+        ;;
+    # expired one day after 2020-01-01 00:00:02
+    expire) dated_gpg sub 1577836802 --quick-set-expire "${fpr}" 1d "${subkey}" ;;
+    esac
+    dated_gpg sub 1577836803 --quick-add-key "${fpr}" ed25519 sign 0
+    SIGNING_KEY="$(dated_keys sub)"
+    changed_rebuild
+}
+
+@test "published-url does not accept an index signed by a revoked subkey" {
+    published_with_unusable_subkey revoke
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
+    [[ "${output}" != *"Package not replaced"* ]]
+}
+
+@test "published-url does not accept an index signed by an expired subkey" {
+    published_with_unusable_subkey expire
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
+    [[ "${output}" != *"Package not replaced"* ]]
+}

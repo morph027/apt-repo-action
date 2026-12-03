@@ -1364,3 +1364,38 @@ published_keyring_version() {
     [[ "$(grep -c '^Package: testrepo-keyring$' "${packages}")" -eq 1 ]]
     assert_package "${packages}" testrepo-keyring "3:2030-01-01"
 }
+
+@test "avoids a keyring version used in another epoch (pool file names have no epoch)" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    built="$(find "${TMPDIR}" -path '*/keyring/testrepo-keyring_*.deb' | head -n1)"
+    built_version="$(dpkg-deb -f "${built}" Version)"
+    # same keys, but a higher version in another format, next to the former 1:<version>
+    published_keyring_version metadata "2:9999"
+    cp "${built}" "${IMPORT_DIR}/"
+    run_signed second
+    version="$(dpkg-deb -f "${keyring_deb}" Version)"
+    [[ "${version}" == 3:* ]]
+    [[ "${version#3:}" != "${built_version#1:}" ]]
+    dpkg --compare-versions "${version}" gt "2:9999"
+}
+
+@test "treats a published keyring version with an impossible date as another format" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    # same keys: the published version would be kept, which needs its time
+    published_keyring_version metadata "1:2021-02-30"
+    run_signed second
+    version="$(dpkg-deb -f "${keyring_deb}" Version)"
+    dpkg --compare-versions "${version}" gt "1:2021-02-30"
+}
+
+@test "does not keep a published keyring version in epoch 0" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    published_keyring_version metadata "0:2020-01-01"
+    run_signed second
+    version="$(dpkg-deb -f "${keyring_deb}" Version)"
+    [[ "${version}" == 1:* ]]
+    dpkg --compare-versions "${version}" gt "0:2020-01-01"
+}

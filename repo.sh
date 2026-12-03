@@ -164,10 +164,27 @@ same_keyring_keys() {
 }
 
 # epoch and unix time of a keyring version <epoch>:YYYY-MM-DD[.HHMMSS], prints "<epoch> <time>",
-# fails for other formats
+# fails for other formats (incl. impossible dates)
 keyring_version_epoch() {
     [[ "$1" =~ ^([0-9]+):([0-9]{4}-[0-9]{2}-[0-9]{2})(\.([0-9]{2})([0-9]{2})([0-9]{2}))?$ ]] || return 1
-    echo "${BASH_REMATCH[1]} $(date -u -d "${BASH_REMATCH[2]} ${BASH_REMATCH[4]:-00}:${BASH_REMATCH[5]:-00}:${BASH_REMATCH[6]:-00}" +%s)"
+    local epoch="${BASH_REMATCH[1]}" time
+    time="$(date -u -d "${BASH_REMATCH[2]} ${BASH_REMATCH[4]:-00}:${BASH_REMATCH[5]:-00}:${BASH_REMATCH[6]:-00}" +%s 2>/dev/null)" || return 1
+    echo "${epoch} ${time}"
+}
+
+# is the version (without epoch) already used by a published keyring package, in any epoch?
+# keyring_version_taken <version without epoch>, pool file names do not contain the epoch
+keyring_version_taken() {
+    local deb dir version
+    for dir in "${import_dir}" "${published_keyring_dir}" "${scan_dir}/.repo/${repo_name}/pool"; do
+        [[ -n "${dir}" && -d "${dir}" ]] || continue
+        while IFS= read -r -d '' deb; do
+            version="$(dpkg-deb -f "${deb}" Version 2>/dev/null)" || continue
+            [[ "$(dpkg-deb -f "${deb}" Package 2>/dev/null)" == "${keyring_name}" && "${version#*:}" == "$1" ]] && return 0
+        done < <(find "${dir}" -type f -name "${keyring_name}_*.deb" -print0)
+    done
+    awk -v name="${keyring_name}" -v version="$1" '$1 == name { v = $2; sub(/^[0-9]+:/, "", v); if (v == version) found = 1 } END { exit !found }' \
+        "${published_index}"
 }
 if [[ -n "${SIGNING_KEY}" ]]; then
     signing_enabled="1"
@@ -240,18 +257,29 @@ download_published() {
 }
 
 # is the published Release signed by one of the current signing keys? published_release_verified <Release>
+# Only good signatures (GOODSIG, not REVKEYSIG/EXPKEYSIG/...) made by a currently valid signing capable key or
+# subkey of signing-key count, so a revoked or expired (e.g. compromised) subkey cannot vouch for the index.
 published_release_verified() {
-    local code keyring="${tmpdir}/published-verify.gpg" fingerprint
+    local code keyring="${tmpdir}/published-verify.gpg" signer
     code="$(fetch_published "dists/${codename}/Release.gpg" "$1.gpg")"
     [[ "${code}" == "200" ]] || return 1
     gpg --export "${fingerprints[@]}" >"${keyring}"
-    # any valid signature of a current key, others (e.g. a removed key during rotation) may stay unverifiable
-    for fingerprint in "${fingerprints[@]}"; do
-        # VALIDSIG <signing (sub)key fingerprint> ... <primary key fingerprint>
-        if gpgv --keyring "${keyring}" --status-fd 1 "$1.gpg" "$1" 2>/dev/null | grep -qE "^\[GNUPG:\] VALIDSIG .* ${fingerprint}$"; then
+    local signing_fingerprints=()
+    mapfile -t signing_fingerprints < <(gpg --with-colons --with-subkey-fingerprints --list-keys "${fingerprints[@]}" |
+        awk -F: '
+            $1 == "pub" || $1 == "sub" { usable = ($2 !~ /[erdi]/ && $12 ~ /s/); want = 1; next }
+            $1 == "fpr" && want { if (usable) print $10; want = 0 }
+        ')
+    # signer of every good signature (VALIDSIG follows GOODSIG of the same signature, NEWSIG starts the next one)
+    while read -r signer; do
+        if [[ " ${signing_fingerprints[*]} " == *" ${signer} "* ]]; then
             return 0
         fi
-    done
+    done < <(gpgv --keyring "${keyring}" --status-fd 1 "$1.gpg" "$1" 2>/dev/null | awk '
+        $2 == "NEWSIG" { good = 0 }
+        $2 == "GOODSIG" { good = 1 }
+        $2 == "VALIDSIG" && good { print $3 }
+    ')
     return 1
 }
 
@@ -452,8 +480,10 @@ if [[ -n "${signing_enabled}" ]]; then
                 published_deb_epoch="${BASH_REMATCH[1]}"
             fi
         fi
-        if [[ -n "${published_parsed}" ]] && keyring_ships_keys "${published_keyring}" "${keyring_dir}/trusted.gpg.d"; then
+        if [[ -n "${published_parsed}" && "${published_deb_epoch}" -ge 1 ]] &&
+            keyring_ships_keys "${published_keyring}" "${keyring_dir}/trusted.gpg.d"; then
             # same keys: same version and mtime, so an unchanged rebuild is identical to the published package
+            # (not for epoch 0, nfpm cannot reproduce it: such a version gets a new one in epoch 1)
             keyring_deb_epoch="${published_deb_epoch}"
             keyring_version="${published_version#*:}"
             keyring_epoch="${published_time}"
@@ -479,6 +509,11 @@ if [[ -n "${signing_enabled}" ]]; then
                 fi
                 keyring_version="${bumped_version#*:}"
             fi
+            # pool file names do not contain the epoch: a version used in another epoch would collide
+            while keyring_version_taken "${keyring_version}"; do
+                keyring_epoch="$((keyring_epoch + 1))"
+                keyring_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
+            done
         fi
     elif [[ -n "$(find_packages "${import_dir}")" ]]; then
         # packages were imported, but not the keyring (e.g. filtered by import-from-repo-regex): a removed key could
