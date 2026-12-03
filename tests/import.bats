@@ -414,7 +414,146 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run -0 "${ROOT}/repo.sh"
     [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
-    # the published keyring is kept, the new one is higher
-    assert_package "${packages}" testrepo-keyring "1:2021-01-01.000000"
+    # the new keyring is higher, the published one ships other keys and is not republished
     assert_package "${packages}" testrepo-keyring "1:2021-01-01.000001"
+    refute_package_version "${packages}" testrepo-keyring "1:2021-01-01.000000"
+}
+
+# rewrite the SHA256 entries of a Release after editing its indexes: fix_release <repo dir>
+fix_release() {
+    local release="$1/dists/testrepo/Release" path sha size
+    while read -r _ _ path; do
+        if [[ -f "$1/dists/testrepo/${path}" ]]; then
+            sha="$(sha256sum "$1/dists/testrepo/${path}" | cut -d' ' -f1)"
+            size="$(stat -c %s "$1/dists/testrepo/${path}")"
+            awk -v path="${path}" -v line=" ${sha} ${size} ${path}" '
+                /^SHA256:/ { in_sha = 1; print; next } /^[^ ]/ { in_sha = 0 }
+                in_sha && $3 == path { print line; next } { print }
+            ' "${release}" >"${release}.new"
+            mv "${release}.new" "${release}"
+        fi
+    done < <(awk '/^SHA256:/ { in_sha = 1; next } /^[^ ]/ { in_sha = 0 } in_sha' "${release}")
+}
+
+@test "published-url warns about plain HTTP" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    make_deb new 1.0 amd64
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Insecure published-url::"* ]]
+}
+
+@test "published-url ignores an index not signed by signing-key" {
+    # published unsigned, now signed: nothing to verify the index with
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    changed_rebuild
+    export ALLOW_UNSIGNED="" SIGNING_KEY PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    SIGNING_KEY="$(cat "${BATS_FILE_TMPDIR}/plain.asc")"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
+    [[ "${output}" != *"Package not replaced"* ]]
+}
+
+@test "published-url ignores an index signed by another key, its keyring is not published" {
+    dated_gpg foreign 1577836800 --quick-gen-key "Foreign <foreign@example.invalid>" ed25519 sign 20y
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys foreign)"
+    serve_source_repo
+    gpgconf --kill all
+    SIGNING_KEY="$(cat "${BATS_FILE_TMPDIR}/plain.asc")"
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(grep -c '^Package: testrepo-keyring$' "${packages}")" -eq 1 ]]
+    refute_package_version "${packages}" testrepo-keyring "1:2020-01-01.000000"
+}
+
+@test "published-url fails if a listed package cannot be downloaded" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    changed_rebuild
+    rm "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb"
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Published package unavailable::Could not download http://127.0.0.1:${HTTP_PORT}/pool/main/h/hello/hello_1.0_amd64.deb (HTTP 404)"* ]]
+}
+
+@test "published-url fails if a listed package does not match the index" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    changed_rebuild
+    cp "${SCAN_DIR}/hello_1.0_amd64.deb" "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb"
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"does not match the SHA256 of the published index"* ]]
+}
+
+@test "published-url uses a compressed index if the plain one is missing" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    changed_rebuild
+    find "${SOURCE_REPO}/dists" -name Packages -delete
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
+    [[ "${output}" != *"are not checked"* ]]
+}
+
+@test "published-url skips an index that does not match the Release" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    changed_rebuild
+    # e.g. a stale CDN copy of the index
+    find "${SOURCE_REPO}/dists" -name 'Packages*' -path '*binary-amd64*' -exec sh -c 'echo stale >>"$1"' _ {} \;
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Published repository unavailable::Could not fetch http://127.0.0.1:${HTTP_PORT}/dists/testrepo/main/binary-amd64/Packages matching the published Release"* ]]
+    [[ "${output}" != *"Package not replaced"* ]]
+}
+
+@test "published-url skips index entries with missing fields" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    local index
+    for index in "${SOURCE_REPO}"/dists/testrepo/main/binary-*/Packages; do
+        # noarch loses its SHA256
+        awk '/^Package: / { p = $2 } !(p == "noarch" && /^SHA256: /)' "${index}" >"${index}.new"
+        mv "${index}.new" "${index}"
+        gzip -9c "${index}" >"${index}.gz"
+    done
+    fix_release "${SOURCE_REPO}"
+    make_deb noarch 1.0 all
+    echo changed >>"${BATS_TEST_TMPDIR}/build/noarch_1.0_all/usr/share/doc/noarch/README"
+    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/build/noarch_1.0_all" "${SCAN_DIR}/noarch_1.0_all.deb" >/dev/null
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    # the index was used, only the incomplete entry is ignored
+    [[ "${output}" != *"are not checked"* && "${output}" != *"Package not replaced"* ]]
+    cmp "${SCAN_DIR}/noarch_1.0_all.deb" "$(repo_dir)/pool/main/n/noarch/noarch_1.0_all.deb"
+}
+
+@test "published-url follows redirects" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    changed_rebuild
+    serve_redirect "${HTTP_PORT}"
+    export PUBLISHED_URL="http://127.0.0.1:${REDIRECT_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
+    cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
+}
+
+@test "published-url together with an existing reprepro state" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    # the reprepro state of the published repo, kept in scan-dir
+    cp -R "$(find "${TMPDIR}" -mindepth 2 -maxdepth 2 -type d -name .repo | head -n1)" "${SCAN_DIR}/.repo"
+    changed_rebuild
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): hello_1.0_amd64.deb in scan-dir differs from the published copy"* ]]
+    cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
 }

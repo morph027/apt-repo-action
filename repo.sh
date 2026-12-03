@@ -67,6 +67,12 @@ changed_package() {
     echo "::${level} title=Package not replaced::${package_name} ${package_version} (${package_arch}): $(package_origin "$2") differs from $(package_origin "$1"), which is kept. Bump the version to publish a changed package."
 }
 
+# the rebuilt keyring package only differs in package metadata (maintainer, homepage, section, priority, nfpm version)
+# from the published one with the same version and the same keys
+keyring_kept_notice() {
+    echo "::notice title=Keyring package kept::The rebuilt ${package##*/} only differs in package metadata from the published one with the same version, keeping the published one. Metadata changes are published with the next key update."
+}
+
 # human readable origin of a package file: package_origin <path>
 package_origin() {
     case "$1" in
@@ -124,7 +130,7 @@ set_signwith() {
 # newest published keyring package (imported or in an existing reprepro state), empty if none
 newest_published_keyring() {
     local deb version newest="" newest_version="" dirs=()
-    for dir in "${import_dir}" "${published_dir}" "${scan_dir}/.repo/${repo_name}/pool"; do
+    for dir in "${import_dir}" "${published_keyring_dir}" "${scan_dir}/.repo/${repo_name}/pool"; do
         if [[ -n "${dir}" && -d "${dir}" ]]; then
             dirs+=("${dir}")
         fi
@@ -188,30 +194,70 @@ fi
 # published packages kept for this run (conflicting rebuilds, newest keyring) and the published index:
 # one "<package> <version> <architecture> <sha256> <filename>" line per package
 published_dir="${tmpdir}/published"
+published_keyring_dir="${tmpdir}/published-keyring"
 published_index="${tmpdir}/published-index"
 : >"${published_index}"
 
-# fetch_published <path below the published url> <destination>, prints the HTTP status (000 on errors)
+# fetch_published <path below the published url> <destination>, prints the HTTP status (000 on errors,
+# details in ${tmpdir}/curl.err)
 fetch_published() {
-    # the query string bypasses CDN caches (e.g. GitHub Pages caches for up to 10 minutes)
-    curl -sS --retry 2 -o "$2" -w '%{http_code}' "${published_url}$1?apt-repo-action=${RANDOM}${RANDOM}" 2>/dev/null || true
+    # the query string bypasses CDN caches (e.g. GitHub Pages caches for up to 10 minutes), redirects are followed
+    # (e.g. github.io to a custom domain)
+    curl -sS -L --retry 2 -o "$2" -w '%{http_code}' "${published_url}$1?apt-repo-action=${RANDOM}${RANDOM}" \
+        2>"${tmpdir}/curl.err" || true
+}
+
+# reason of a failed fetch_published: fetch_error <HTTP status>
+fetch_error() {
+    if [[ "$1" == "000" || -z "$1" ]]; then
+        tail -n1 "${tmpdir}/curl.err" 2>/dev/null || true
+    else
+        echo "HTTP $1"
+    fi
 }
 
 # download a published package (verified against the published index) to published_download:
 # download_published <filename> <sha256> <dir>
 download_published() {
+    local code
     published_download="$3/${1##*/}"
     mkdir -p "$3"
-    if [[ "$(fetch_published "$1" "${published_download}")" != "200" ]] ||
-        [[ "$(sha256sum "${published_download}" | cut -d' ' -f1)" != "$2" ]]; then
-        echo "::error title=Published package unavailable::Could not download ${published_url}$1 matching the published index."
+    code="$(fetch_published "$1" "${published_download}")"
+    if [[ "${code}" != "200" ]]; then
+        echo "::error title=Published package unavailable::Could not download ${published_url}$1 ($(fetch_error "${code}")), it is listed in the published index."
+        exit 1
+    fi
+    if [[ "$(sha256sum "${published_download}" | cut -d' ' -f1)" != "$2" ]]; then
+        echo "::error title=Published package unavailable::${published_url}$1 does not match the SHA256 of the published index."
         exit 1
     fi
 }
 
+# is the published Release signed by one of the current signing keys? published_release_verified <Release>
+published_release_verified() {
+    local code keyring="${tmpdir}/published-verify.gpg" fingerprint
+    code="$(fetch_published "dists/${codename}/Release.gpg" "$1.gpg")"
+    [[ "${code}" == "200" ]] || return 1
+    gpg --export "${fingerprints[@]}" >"${keyring}"
+    # any valid signature of a current key, others (e.g. a removed key during rotation) may stay unverifiable
+    for fingerprint in "${fingerprints[@]}"; do
+        if gpgv --keyring "${keyring}" --status-fd 1 "$1.gpg" "$1" 2>/dev/null | grep -q "^\[GNUPG:\] VALIDSIG ${fingerprint} "; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 load_published_index() {
     [[ -n "${published_url}" ]] || return 0
-    local release="${tmpdir}/published-Release" code component arch suffix path packages="${tmpdir}/published-Packages"
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "::warning title=Published repository unavailable::curl not found, published packages are not checked."
+        return 0
+    fi
+    if [[ "${published_url}" == http://* ]]; then
+        echo "::warning title=Insecure published-url::${published_url} is not HTTPS, the published index could be tampered with in transit."
+    fi
+    local release="${tmpdir}/published-Release" code component arch suffix path packages="${tmpdir}/published-Packages" listed
     code="$(fetch_published "dists/${codename}/Release" "${release}")"
     case "${code}" in
     200) ;;
@@ -220,43 +266,59 @@ load_published_index() {
         return 0
         ;;
     *)
-        echo "::warning title=Published repository unavailable::Could not fetch ${published_url}dists/${codename}/Release (HTTP ${code}), published packages are not checked."
+        echo "::warning title=Published repository unavailable::Could not fetch ${published_url}dists/${codename}/Release ($(fetch_error "${code}")), published packages are not checked."
         return 0
         ;;
     esac
+    # trust the index only if it is signed by a current signing key, the downloaded keyring and packages end up in
+    # the new repo signed by these keys
+    if [[ -n "${signing_enabled}" ]] && ! published_release_verified "${release}"; then
+        echo "::warning title=Published repository not verified::${published_url}dists/${codename}/Release is not signed by any key of signing-key (e.g. previously unsigned or replaced without transition), published packages are not checked."
+        return 0
+    fi
     local release_components release_archs
     read -r -a release_components < <(awk -F': ' '$1 == "Components" { print $2 }' "${release}")
     read -r -a release_archs < <(awk -F': ' '$1 == "Architectures" { print $2 }' "${release}")
     for component in "${release_components[@]}"; do
         for arch in "${release_archs[@]}"; do
             [[ "${arch}" != "source" ]] || continue
+            listed=""
             for suffix in "" .gz .xz; do
                 path="${component}/binary-${arch}/Packages${suffix}"
-                grep -q " ${path}$" "${release}" || continue
+                # SHA256 of the index as listed in the (verified) Release
+                sha="$(awk -v path="${path}" '/^SHA256:/ { in_sha = 1; next } /^[^ ]/ { in_sha = 0 } in_sha && $3 == path { print $1; exit }' "${release}")"
+                [[ -n "${sha}" ]] || continue
+                listed=1
                 code="$(fetch_published "dists/${codename}/${path}" "${packages}${suffix}")"
-                if [[ "${code}" != "200" ]]; then
-                    echo "::warning title=Published repository unavailable::Could not fetch ${published_url}dists/${codename}/${path} (HTTP ${code}), its packages are not checked."
-                    break
+                if [[ "${code}" != "200" ]] || [[ "$(sha256sum "${packages}${suffix}" | cut -d' ' -f1)" != "${sha}" ]]; then
+                    # try the next compression
+                    continue
                 fi
                 case "${suffix}" in
                 "") cat "${packages}" ;;
                 .gz) gzip -dc "${packages}${suffix}" ;;
                 .xz) xz -dc "${packages}${suffix}" ;;
                 esac | awk '
-                    function flush() { if (p != "") print p, v, a, s, f; p = v = a = s = f = "" }
+                    # entries without any of the fields are skipped, they would shift the columns
+                    function flush() { if (p != "" && v != "" && a != "" && s != "" && f != "") print p, v, a, s, f; p = v = a = s = f = "" }
                     /^Package: / { p = $2 } /^Version: / { v = $2 } /^Architecture: / { a = $2 }
                     /^SHA256: / { s = $2 } /^Filename: / { f = $2 }
                     /^[[:space:]]*$/ { flush() }
                     END { flush() }
                 ' >>"${published_index}"
+                listed="done"
                 break
             done
+            if [[ "${listed}" == "1" ]]; then
+                echo "::warning title=Published repository unavailable::Could not fetch ${published_url}dists/${codename}/${component}/binary-${arch}/Packages matching the published Release, its packages are not checked."
+            fi
         done
     done
     sort -u -o "${published_index}" "${published_index}"
-    # the newest published keyring package, for the keyring version check
+    # the newest published keyring package, for the keyring version check. Only kept in the new repo if it ships
+    # exactly the current keys (see the keyring block), it is not trusted otherwise.
     if [[ -n "${signing_enabled}" ]]; then
-        local name version sha filename newest="" newest_version="" newest_sha=""
+        local name version filename newest="" newest_version="" newest_sha=""
         while read -r name version _ sha filename; do
             if [[ -z "${newest}" ]] || dpkg --compare-versions "${version}" gt "${newest_version}"; then
                 newest="${filename}"
@@ -265,7 +327,7 @@ load_published_index() {
             fi
         done < <(awk -v name="${keyring_name}" '$1 == name' "${published_index}")
         if [[ -n "${newest}" ]]; then
-            download_published "${newest}" "${newest_sha}" "${published_dir}"
+            download_published "${newest}" "${newest_sha}" "${published_keyring_dir}"
         fi
     fi
 }
@@ -274,8 +336,6 @@ load_published_index() {
 published_entry() {
     awk -v p="$1" -v v="$2" -v a="$3" '$1 == p && $2 == v && $3 == a { print $4, $5; exit }' "${published_index}"
 }
-
-load_published_index
 
 if [[ -n "${signing_enabled}" ]]; then
     # import signing key into a fresh keyring: no old signatures merge into the exported key and neither
@@ -325,6 +385,8 @@ if [[ -n "${signing_enabled}" ]]; then
             echo "::warning title=Signing key expires soon::Key ${fingerprint} can sign until $(date -u -d "@${sign_expiry}" +%Y-%m-%d), extend its expiry date or rotate it (see README, Key rotation)."
         fi
     done
+    # needs the signing keys to verify the published index
+    load_published_index
     keyring_epoch=0
     keyring_files=()
     # build the keyring package outside of scan-dir, it is added to the repo explicitly
@@ -372,6 +434,11 @@ if [[ -n "${signing_enabled}" ]]; then
                 # same mtime too, so an unchanged rebuild is identical to the published package
                 keyring_epoch="$(keyring_version_epoch "${published_version}" || echo "${keyring_epoch}")"
             fi
+            # downloaded via published-url: keep the published file, it ships exactly the current keys
+            if [[ "${published_keyring}" == "${published_keyring_dir}/"* ]]; then
+                mkdir -p "${published_dir}"
+                cp "${published_keyring}" "${published_dir}/"
+            fi
         elif dpkg --compare-versions "1:${keyring_version}" le "${published_version}"; then
             if published_epoch="$(keyring_version_epoch "${published_version}")"; then
                 keyring_epoch="$((published_epoch + 1))"
@@ -379,7 +446,8 @@ if [[ -n "${signing_enabled}" ]]; then
                 echo "::notice title=Keyring version bumped::The keys changed, but 1:${keyring_version} would not be higher than the published ${published_version}, using 1:${bumped_version}."
                 keyring_version="${bumped_version}"
             else
-                echo "::warning title=Keyring version not higher::The keys changed, but 1:${keyring_version} is not higher than the published ${published_version} (unknown version format), clients will not get the new keys."
+                echo "::error title=Keyring version not higher::The keys changed, but 1:${keyring_version} is not higher than the published ${published_version} (unknown version format), clients would not get the new keys. Remove the published keyring package or publish a higher version manually."
+                exit 1
             fi
         fi
     elif [[ -n "$(find_packages "${import_dir}")" ]]; then
@@ -411,6 +479,9 @@ if [[ -n "${signing_enabled}" ]]; then
     # contents src paths are relative to the keyring dir
     (cd "${keyring_dir}" && "${nfpm}" package --config keyring-nfpm.yaml --packager deb --target "${keyring_dir}/")
     keyring_debs=("${keyring_dir}"/*.deb)
+else
+    # unsigned: nothing to verify the published index with
+    load_published_index
 fi
 
 if [ -d "${scan_dir}/.repo" ]; then
@@ -490,10 +561,8 @@ mapfile -t imported_packages < <(find_packages "${import_dir}")
 mapfile -t scanned_packages < <(find_packages "${scan_dir}")
 if [[ -s "${published_index}" ]]; then
     # rebuilds that differ from the published package with the same name/version/arch: keep the published one
+    # (the keyring package is handled by the keyring version check)
     rebuilt_packages=("${scanned_packages[@]}")
-    if [[ -n "${signing_enabled}" ]]; then
-        rebuilt_packages+=("${keyring_debs[@]}")
-    fi
     for package in "${rebuilt_packages[@]}"; do
         [[ "${package##*.}" == "deb" ]] || continue
         read -r published_sha published_filename < <(published_entry "$(dpkg -f "${package}" Package)" \
@@ -632,7 +701,11 @@ for package in "${packages[@]}"; do
             published_filename="${published#found }"
             published_file="${tmpdir}/.repo/${repo_name}/${published_filename}"
             if [[ -n "${published_filename}" && -f "${published_file}" ]] && ! cmp -s "${published_file}" "${package}"; then
-                changed_package "${published_file}" "${package}"
+                if [[ "${package_name}" == "${keyring_name}" ]] && same_keyring_keys "${published_file}" "${package}"; then
+                    keyring_kept_notice
+                else
+                    changed_package "${published_file}" "${package}"
+                fi
             fi
             continue
         fi
@@ -643,8 +716,7 @@ for package in "${packages[@]}"; do
         printf "\e[0;32mOK\e[0m\n"
         if ! cmp -s "${seen_packages[${package_key}]}" "${package}"; then
             if [[ "${package_name}" == "${keyring_name}" ]] && same_keyring_keys "${seen_packages[${package_key}]}" "${package}"; then
-                # same keys, only metadata differs (maintainer, homepage, section, priority, nfpm version)
-                echo "::notice title=Keyring package kept::The rebuilt ${package##*/} only differs in package metadata from the published one with the same version, keeping the published one. Metadata changes are published with the next key update."
+                keyring_kept_notice
             else
                 changed_package "${seen_packages[${package_key}]}" "${package}"
             fi

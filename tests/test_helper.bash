@@ -299,7 +299,42 @@ serve_dir() {
 }
 
 stop_server() {
-    if [[ -f "${BATS_TEST_TMPDIR}/http.pid" ]]; then
-        kill "$(cat "${BATS_TEST_TMPDIR}/http.pid")" 2>/dev/null || true
-    fi
+    local pid
+    for pid in "${BATS_TEST_TMPDIR}"/*.pid; do
+        if [[ -f "${pid}" ]]; then
+            kill "$(cat "${pid}")" 2>/dev/null || true
+        fi
+    done
+}
+
+# redirect every request to another local port: serve_redirect <target port>, sets REDIRECT_PORT
+serve_redirect() {
+    require python3 curl
+    REDIRECT_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    export REDIRECT_PORT
+    cat >"${BATS_TEST_TMPDIR}/redirect.py" <<'EOF'
+import http.server
+import sys
+
+target = sys.argv[2]
+
+
+class Redirect(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(301)
+        self.send_header("Location", "http://127.0.0.1:" + target + self.path)
+        self.end_headers()
+
+
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Redirect).serve_forever()
+EOF
+    python3 "${BATS_TEST_TMPDIR}/redirect.py" "${REDIRECT_PORT}" "$1" >"${BATS_TEST_TMPDIR}/redirect.log" 2>&1 3>&- &
+    echo "$!" >"${BATS_TEST_TMPDIR}/redirect.pid"
+    local _
+    for _ in $(seq 50); do
+        curl -s -o /dev/null "http://127.0.0.1:${REDIRECT_PORT}/" && return 0
+        sleep 0.1
+    done
+    echo "redirect server did not start"
+    return 1
 }

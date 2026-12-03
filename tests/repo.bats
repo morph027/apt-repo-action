@@ -1299,3 +1299,28 @@ rotate_to_newer_key() {
     grep -F "Checking for package srcpkg 1.0 (source)" <<<"${output}" | grep -q "OK"
     [[ "${output}" != *"Adding"* && "${output}" != *"Package not replaced"* ]]
 }
+
+@test "keyring metadata changes with an existing reprepro state are no changed package" {
+    export SIGNING_KEY="${PLAIN_KEY}" FAIL_ON_CHANGED_PACKAGE="true"
+    run_signed first
+    reuse_state
+    export MAINTAINER="Someone Else <else@example.invalid>"
+    run_signed second
+    [[ "${output}" == *"::notice title=Keyring package kept::"* ]]
+    [[ "${output}" != *"Package not replaced"* && "${output}" != *"Changed packages"* ]]
+}
+
+@test "fails if the keyring version cannot be raised above the published one" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    same_version_keyring keys
+    deb="$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*.deb')"
+    dpkg-deb -R "${deb}" "${BATS_TEST_TMPDIR}/foreign-scheme"
+    sed -i 's/^Version: .*/Version: 2:1/' "${BATS_TEST_TMPDIR}/foreign-scheme/DEBIAN/control"
+    rm "${deb}"
+    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/foreign-scheme" "${IMPORT_DIR}/testrepo-keyring_1_all.deb" >/dev/null
+    : >"${GITHUB_OUTPUT}"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Keyring version not higher::"* ]]
+    [[ -z "$(repo_dir)" ]]
+}
