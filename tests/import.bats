@@ -214,7 +214,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run ! cmp -s "${IMPORT_DIR}/hello_1.0_amd64.deb" "${SCAN_DIR}/0/hello_1.0_amd64.deb"
 
     run -0 "${ROOT}/repo.sh"
-    [[ "${output}" == *"::warning title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): 0/hello_1.0_amd64.deb in scan-dir differs from the published copy (imported), which is kept."* ]]
     cmp "${IMPORT_DIR}/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
     # the rebuild in scan-dir is left alone
     [[ "$(sha256sum "${SCAN_DIR}/0/hello_1.0_amd64.deb" | cut -d' ' -f1)" == "${rebuilt_sha}" ]]
@@ -223,7 +223,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     export FAIL_ON_CHANGED_PACKAGE="true"
     : >"${GITHUB_OUTPUT}"
     run -1 "${ROOT}/repo.sh"
-    [[ "${output}" == *"::error title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    [[ "${output}" == *"::error title=Package not replaced::hello 1.0 (amd64): 0/hello_1.0_amd64.deb in scan-dir differs from the published copy (imported), which is kept."* ]]
     [[ "${output}" == *"::error title=Changed packages::1 package(s) differ"* ]]
     [[ -z "$(repo_dir)" ]]
 }
@@ -343,7 +343,7 @@ changed_rebuild() {
     # without trailing slash, like the base_url of actions/configure-pages
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}"
     run -0 "${ROOT}/repo.sh"
-    [[ "${output}" == *"::warning title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): hello_1.0_amd64.deb in scan-dir differs from the published copy (http://127.0.0.1:${HTTP_PORT}/), which is kept."* ]]
     cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
     # unchanged published packages are not downloaded
     [[ ! -e "$(repo_dir)/pool/main/n/noarch" ]]
@@ -377,7 +377,7 @@ changed_rebuild() {
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main
 deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run -0 "${ROOT}/repo.sh"
-    [[ "${output}" == *"::warning title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): hello_1.0_amd64.deb in scan-dir differs from the published copy (http://127.0.0.1:${HTTP_PORT}/), which is kept."* ]]
     cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
 }
 

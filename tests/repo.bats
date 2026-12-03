@@ -398,7 +398,7 @@ changed_package_in_db() {
     run -0 "${ROOT}/repo.sh"
     grep -F "Checking for package hello 1.0 (amd64)" <<<"${output}" | grep -q "OK"
     [[ "${output}" != *"Adding"* ]]
-    [[ "${output}" == *"::warning title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): new/hello_1.0_amd64.deb in scan-dir differs from the published copy (reprepro state in scan-dir/.repo), which is kept."* ]]
     [[ "$(sha256sum "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb" | cut -d' ' -f1)" == "${original}" ]]
 }
 
@@ -416,7 +416,7 @@ changed_package_in_db() {
     export ALLOW_UNSIGNED="true" FAIL_ON_CHANGED_PACKAGE="true"
     changed_package_in_db
     run -1 "${ROOT}/repo.sh"
-    [[ "${output}" == *"::error title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    [[ "${output}" == *"::error title=Package not replaced::hello 1.0 (amd64): new/hello_1.0_amd64.deb in scan-dir differs from the published copy (reprepro state in scan-dir/.repo), which is kept."* ]]
     [[ "${output}" == *"::error title=Changed packages::1 package(s) differ"* ]]
     [[ -z "$(repo_dir)" ]]
 }

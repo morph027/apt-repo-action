@@ -64,7 +64,19 @@ changed_package() {
     if [[ "${fail_on_changed_package,,}" == "true" ]]; then
         level="error"
     fi
-    echo "::${level} title=Package not replaced::${2##*/} differs from ${1##*/} with the same name, version and architecture, keeping ${1}. Bump the version to publish a changed package."
+    echo "::${level} title=Package not replaced::${package_name} ${package_version} (${package_arch}): $(package_origin "$2") differs from $(package_origin "$1"), which is kept. Bump the version to publish a changed package."
+}
+
+# human readable origin of a package file: package_origin <path>
+package_origin() {
+    case "$1" in
+    "${import_dir:-/nonexistent}"/*) echo "the published copy (imported)" ;;
+    "${published_dir}"/*) echo "the published copy (${published_url})" ;;
+    "${tmpdir}/.repo/"*) echo "the published copy (reprepro state in scan-dir/.repo)" ;;
+    "${tmpdir}/keyring/"*) echo "the rebuilt keyring package" ;;
+    "${scan_dir%/}"/*) echo "${1#"${scan_dir%/}"/} in scan-dir" ;;
+    *) echo "${1##*/}" ;;
+    esac
 }
 
 # .deb/.dsc files below a dir (none for an empty or missing dir), sorted
