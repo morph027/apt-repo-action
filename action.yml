@@ -75,6 +75,11 @@ inputs:
   import-from-repo-failure-allow:
     description: >-
       Do not fail on import errors (e.g. first run).
+  fail-on-changed-package:
+    description: >-
+      Fail if a package differs from the published one with the same name, version and architecture
+      (e.g. rebuilt without bumping the version). Otherwise the published one is kept with a warning.
+    default: 'false'
   maintainer:
     description: >-
       Package maintainer for keyring package (signed repositories only).
@@ -167,3 +172,4 @@ runs:
         MAINTAINER: ${{ inputs.maintainer }}
         HOMEPAGE: ${{ inputs.homepage }}
         OVERRIDE: ${{ inputs.override }}
+        FAIL_ON_CHANGED_PACKAGE: ${{ inputs.fail-on-changed-package }}

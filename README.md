@@ -25,6 +25,7 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | `import-from-repo-url` | `false` | `n/a` | Import existing packages from this repo url. Workaround for immutable GH actions cache. |
 | `import-from-repo-regex` | `false` | `n/a` | `find -regex` pattern applied to imported packages, see the example in [Usage Example](#usage-example). Keep the keyring package (`_all.deb`) for signed repos, see [Key rotation](#key-rotation). |
 | `import-from-repo-failure-allow` | `false` | `n/a` | Do not fail on import errors (e.g. first run). |
+| `fail-on-changed-package` | `false` | `false` | Fail if a package differs from the published one with the same name, version and architecture (e.g. rebuilt without a version bump). Otherwise the published one is kept with a warning, see [Changed packages](#changed-packages). |
 | `maintainer` | `false` | `apt-repo-action@${GITHUB_REPOSITORY_OWNER}` | Package maintainer for keyring package (signed repos only). |
 | `homepage` | `false` | `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}` | Homepage for keyring package (signed repos only). |
 | `override` | `false` | `n/a` | Optional override file (see [man page](https://manpages.debian.org/unstable/reprepro/reprepro.1.en.html#OVERRIDE_FILES)) |
@@ -75,6 +76,16 @@ republishes the same version with other keys, which clients never upgrade to. If
 package, the action warns about it. A key that can sign for less than 30 days produces a warning, an expired one fails the run.
 
 `SignWith` of an existing reprepro config in `scan-dir/.repo` is always set to the keys of `signing-key`.
+
+## Changed packages
+
+A package rebuilt with the same name, version and architecture but different content would replace the published pool file under the
+same name, clients get hash sum mismatches (e.g. while the CDN still serves the old index). If the published package is known, imported
+via `import-from-repo-url` or in the reprepro state in `scan-dir/.repo`, it is kept and a warning is shown. With
+`fail-on-changed-package: true` the action fails instead. Bump the version to publish a changed package.
+
+Packages the run cannot see (no import, filtered by `import-from-repo-regex`, import failed with `import-from-repo-failure-allow`) are
+not checked, a rebuild replaces them silently.
 
 ## Development
 
@@ -187,9 +198,6 @@ Imported packages are kept in a fresh temporary directory (below `${RUNNER_TEMP}
 temporary directory too, which is removed afterwards. To keep the mirror instead, set the `APT_MIRROR_BASE_PATH` environment
 variable. Do not reuse such a mirror for later runs: apt-mirror does not delete files that were removed from the repo, they would be
 imported and published again.
-
-If a package with the same name, version and architecture is both imported and found in `scan-dir`, the published (imported) one is
-kept and a warning is shown, so published pool files never change under the same name. Bump the version to publish a changed package.
 
 The keyring package version is derived from the newest timestamp of the signing key material (new expiry date, new subkey, new
 signature, revocation, added key). If the keys differ from the newest published keyring package but the version would not be higher

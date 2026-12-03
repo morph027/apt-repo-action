@@ -349,7 +349,7 @@ EOF
 
     export SIGNING_KEY="" ALLOW_UNSIGNED="true" SCAN_DIR="${BATS_TEST_TMPDIR}/scan-2"
     mkdir -p "${SCAN_DIR}"
-    cp -r "${state}" "${SCAN_DIR}/"
+    cp -R "${state}" "${SCAN_DIR}/"
     cd "${SCAN_DIR}"
     : >"${GITHUB_OUTPUT}"
     run -0 "${ROOT}/repo.sh"
@@ -377,8 +377,8 @@ EOF
     refute_package "${packages}" gone
 }
 
-@test "skips packages already present in an existing repo db" {
-    export ALLOW_UNSIGNED="true"
+# existing repo db with hello 1.0 and a rebuild with different content in scan-dir
+changed_package_in_db() {
     mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64 "${BATS_TEST_TMPDIR}/old"
@@ -390,11 +390,58 @@ EOF
     mkdir -p "${SCAN_DIR}/new"
     dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/build/hello_1.0_amd64" "${SCAN_DIR}/new/hello_1.0_amd64.deb" >/dev/null
     run ! cmp -s "${BATS_TEST_TMPDIR}/old/hello_1.0_amd64.deb" "${SCAN_DIR}/new/hello_1.0_amd64.deb"
+}
 
+@test "skips packages already present in an existing repo db, warns if they changed" {
+    export ALLOW_UNSIGNED="true"
+    changed_package_in_db
     run -0 "${ROOT}/repo.sh"
     grep -F "Checking for package hello 1.0 (amd64)" <<<"${output}" | grep -q "OK"
     [[ "${output}" != *"Adding"* ]]
+    [[ "${output}" == *"::warning title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
     [[ "$(sha256sum "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb" | cut -d' ' -f1)" == "${original}" ]]
+}
+
+@test "no warning for an unchanged package already present in an existing repo db" {
+    export ALLOW_UNSIGNED="true"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    reprepro -b "${SCAN_DIR}/.repo/testrepo" includedeb testrepo "${SCAN_DIR}/hello_1.0_amd64.deb"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Package not replaced"* ]]
+}
+
+@test "fail-on-changed-package fails for a changed package in an existing repo db" {
+    export ALLOW_UNSIGNED="true" FAIL_ON_CHANGED_PACKAGE="true"
+    changed_package_in_db
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    [[ "${output}" == *"::error title=Changed packages::1 package(s) differ"* ]]
+    [[ -z "$(repo_dir)" ]]
+}
+
+@test "fail-on-changed-package fails for a changed duplicate in scan-dir" {
+    export ALLOW_UNSIGNED="true" FAIL_ON_CHANGED_PACKAGE="TRUE"
+    make_deb hello 1.0 amd64 "${SCAN_DIR}/a"
+    echo changed >>"${BATS_TEST_TMPDIR}/build/hello_1.0_amd64/usr/share/doc/hello/README"
+    mkdir -p "${SCAN_DIR}/b"
+    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/build/hello_1.0_amd64" "${SCAN_DIR}/b/hello_1.0_amd64.deb" >/dev/null
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Changed packages::"* ]]
+}
+
+@test "fail-on-changed-package keeps working for identical duplicates and keyring metadata changes" {
+    export SIGNING_KEY="${PLAIN_KEY}" FAIL_ON_CHANGED_PACKAGE="true"
+    make_deb hello 1.0 amd64 "${SCAN_DIR}/a"
+    cp "${SCAN_DIR}/a/hello_1.0_amd64.deb" "${BATS_TEST_TMPDIR}/hello.deb"
+    mkdir -p "${SCAN_DIR}/b"
+    cp "${BATS_TEST_TMPDIR}/hello.deb" "${SCAN_DIR}/b/"
+    run_signed first
+    same_version_keyring metadata
+    run_signed second
+    [[ "${output}" == *"::notice title=Keyring package kept::"* ]]
+    [[ "${output}" != *"Changed packages"* ]]
 }
 
 # --- scan-dir / working directory --------------------------------------------
@@ -1241,4 +1288,14 @@ rotate_to_newer_key() {
     run -0 "${ROOT}/repo.sh"
     [[ "${output}" != *"title=SignWith"* ]]
     verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+}
+
+@test "skips a source package already present in an existing repo db" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" ARCHITECTURES="amd64 source"
+    make_dsc srcpkg 1.0
+    run -0 "${ROOT}/repo.sh"
+    reuse_state
+    run -0 "${ROOT}/repo.sh"
+    grep -F "Checking for package srcpkg 1.0 (source)" <<<"${output}" | grep -q "OK"
+    [[ "${output}" != *"Adding"* && "${output}" != *"Package not replaced"* ]]
 }

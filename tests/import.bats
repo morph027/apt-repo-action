@@ -218,6 +218,14 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     cmp "${IMPORT_DIR}/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
     # the rebuild in scan-dir is left alone
     [[ "$(sha256sum "${SCAN_DIR}/0/hello_1.0_amd64.deb" | cut -d' ' -f1)" == "${rebuilt_sha}" ]]
+
+    # fail-on-changed-package: same situation fails, nothing is published
+    export FAIL_ON_CHANGED_PACKAGE="true"
+    : >"${GITHUB_OUTPUT}"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    [[ "${output}" == *"::error title=Changed packages::1 package(s) differ"* ]]
+    [[ -z "$(repo_dir)" ]]
 }
 
 @test "rebuilds an unsigned repo from an imported signed one without its keyring" {

@@ -47,7 +47,7 @@ common_setup() {
 
     export REPO_NAME="testrepo"
     export SIGNING_KEY="" SIGNING_KEY_PASSPHRASE="" ALLOW_UNSIGNED="" OVERRIDE=""
-    unset SCAN_DIR KEYRING_NAME ORIGIN SUITE LABEL CODENAME COMPONENTS ARCHITECTURES SECTION PRIORITY LIMIT MAINTAINER HOMEPAGE
+    unset SCAN_DIR KEYRING_NAME ORIGIN SUITE LABEL CODENAME COMPONENTS ARCHITECTURES SECTION PRIORITY LIMIT MAINTAINER HOMEPAGE FAIL_ON_CHANGED_PACKAGE
     NFPM="$(command -v nfpm)"
     export NFPM
 
@@ -211,7 +211,7 @@ reuse_state() {
         return 1
     }
     rm -rf "${SCAN_DIR}/.repo"
-    cp -r "${state}" "${SCAN_DIR}/.repo"
+    cp -R "${state}" "${SCAN_DIR}/.repo"
     : >"${GITHUB_OUTPUT}"
 }
 

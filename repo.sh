@@ -52,6 +52,20 @@ fi
 
 signing_enabled=""
 fingerprints=()
+# fail instead of keeping the published copy if a package differs from the published one with the same name/version/arch
+fail_on_changed_package="${FAIL_ON_CHANGED_PACKAGE:-false}"
+changed_packages=0
+
+# a package differs from the published (or first found) one with the same name/version/arch, which is kept:
+# clients would get hash sum mismatches if the pool file changed under the same name. changed_package <kept> <ignored>
+changed_package() {
+    changed_packages=$((changed_packages + 1))
+    local level="warning"
+    if [[ "${fail_on_changed_package,,}" == "true" ]]; then
+        level="error"
+    fi
+    echo "::${level} title=Package not replaced::${2##*/} differs from ${1##*/} with the same name, version and architecture, keeping ${1}. Bump the version to publish a changed package."
+}
 
 # .deb/.dsc files below a dir (none for an empty or missing dir), sorted
 find_packages() {
@@ -287,7 +301,7 @@ if [[ -n "${signing_enabled}" ]]; then
 fi
 
 if [ -d "${scan_dir}/.repo" ]; then
-    cp -rv "${scan_dir}/.repo" "${tmpdir}"/
+    cp -Rv "${scan_dir}/.repo" "${tmpdir}"/
 else
     # add repo config template if none exists
     mkdir -p "${tmpdir}/.repo/${repo_name}/conf"
@@ -479,8 +493,16 @@ for package in "${packages[@]}"; do
     esac
     # skip packages already present in an existing repo db (copied from scan-dir/.repo)
     if [ -d "${tmpdir}/.repo/${repo_name}/db" ]; then
-        if "${reprepro[@]}" listfilter "${codename}" "${filter}" | grep -q '.*'; then
+        # shellcheck disable=SC2016
+        published="$("${reprepro[@]}" --list-format 'found ${Filename}\n' listfilter "${codename}" "${filter}" | head -n1)"
+        if [[ -n "${published}" ]]; then
             printf "\e[0;32mOK\e[0m\n"
+            # .dsc entries have no Filename, only binary packages are compared
+            published_filename="${published#found }"
+            published_file="${tmpdir}/.repo/${repo_name}/${published_filename}"
+            if [[ -n "${published_filename}" && -f "${published_file}" ]] && ! cmp -s "${published_file}" "${package}"; then
+                changed_package "${published_file}" "${package}"
+            fi
             continue
         fi
     fi
@@ -493,7 +515,7 @@ for package in "${packages[@]}"; do
                 # same keys, only metadata differs (maintainer, homepage, section, priority, nfpm version)
                 echo "::notice title=Keyring package kept::The rebuilt ${package##*/} only differs in package metadata from the published one with the same version, keeping the published one. Metadata changes are published with the next key update."
             else
-                echo "::warning title=Package not replaced::${package##*/} differs from ${seen_packages[${package_key}]##*/} with the same name, version and architecture, keeping ${seen_packages[${package_key}]}. Bump the version to publish a changed package."
+                changed_package "${seen_packages[${package_key}]}" "${package}"
             fi
         fi
         continue
@@ -519,6 +541,11 @@ for package in "${packages[@]}"; do
     *) includedebs+=("${package}") ;;
     esac
 done
+
+if [[ "${changed_packages}" -gt 0 && "${fail_on_changed_package,,}" == "true" ]]; then
+    echo "::error title=Changed packages::${changed_packages} package(s) differ from the published one with the same name, version and architecture, see above. Bump their versions."
+    exit 1
+fi
 
 # includedeb <reprepro options...> -- <packages...>
 includedeb() {
@@ -592,7 +619,7 @@ fi
 
 # pool is missing for an empty repo
 mkdir -p "${tmpdir}/.repo/${repo_name}/pool"
-cp -rv "${tmpdir}/.repo/${repo_name}"/{dists,pool} "${repodir}"/
+cp -Rv "${tmpdir}/.repo/${repo_name}"/{dists,pool} "${repodir}"/
 if [[ -n "${signing_enabled}" ]]; then
     cp -v "${tmpdir}/.repo/gpg.key" "${repodir}"/
 fi
