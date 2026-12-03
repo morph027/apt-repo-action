@@ -1310,17 +1310,57 @@ rotate_to_newer_key() {
     [[ "${output}" != *"Package not replaced"* && "${output}" != *"Changed packages"* ]]
 }
 
-@test "fails if the keyring version cannot be raised above the published one" {
+# published keyring package with other keys (or same keys: metadata) and the given version:
+# published_keyring_version <keys|metadata> <version>
+published_keyring_version() {
+    same_version_keyring "$1"
+    local deb
+    deb="$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*.deb')"
+    rm -rf "${BATS_TEST_TMPDIR}/version-scheme"
+    dpkg-deb -R "${deb}" "${BATS_TEST_TMPDIR}/version-scheme"
+    sed -i "s/^Version: .*/Version: $2/" "${BATS_TEST_TMPDIR}/version-scheme/DEBIAN/control"
+    rm "${deb}"
+    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/version-scheme" "${IMPORT_DIR}/testrepo-keyring_published_all.deb" >/dev/null
+}
+
+@test "raises the keyring epoch above a published version in another format" {
     export SIGNING_KEY="${PLAIN_KEY}"
     run_signed first
-    same_version_keyring keys
-    deb="$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*.deb')"
-    dpkg-deb -R "${deb}" "${BATS_TEST_TMPDIR}/foreign-scheme"
-    sed -i 's/^Version: .*/Version: 2:1/' "${BATS_TEST_TMPDIR}/foreign-scheme/DEBIAN/control"
-    rm "${deb}"
-    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/foreign-scheme" "${IMPORT_DIR}/testrepo-keyring_1_all.deb" >/dev/null
-    : >"${GITHUB_OUTPUT}"
-    run -1 "${ROOT}/repo.sh"
-    [[ "${output}" == *"::error title=Keyring version not higher::"* ]]
-    [[ -z "$(repo_dir)" ]]
+    # sorts above any epoch 2 version in our format
+    published_keyring_version keys "2:9999"
+    run_signed second
+    [[ "${output}" == *"::notice title=Keyring epoch raised::"* ]]
+    version="$(dpkg-deb -f "${keyring_deb}" Version)"
+    [[ "${version}" =~ ^3:[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]{6}$ ]]
+    dpkg --compare-versions "${version}" gt "2:9999"
+}
+
+@test "stays in a higher published epoch if that is enough" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    published_keyring_version keys "2:1"
+    run_signed second
+    [[ "${output}" != *"Keyring epoch raised"* ]]
+    version="$(dpkg-deb -f "${keyring_deb}" Version)"
+    [[ "${version}" =~ ^2:[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]{6}$ ]]
+    dpkg --compare-versions "${version}" gt "2:1"
+}
+
+@test "bumps within a higher published epoch in our format" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    published_keyring_version keys "3:2099-01-01.000000"
+    run_signed second
+    [[ "$(dpkg-deb -f "${keyring_deb}" Version)" == "3:2099-01-01.000001" ]]
+}
+
+@test "keeps a higher published epoch if the keys are unchanged" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    published_keyring_version metadata "3:2030-01-01"
+    run_signed second
+    [[ "${output}" != *"Keyring version bumped"* && "${output}" != *"Keyring epoch raised"* ]]
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(grep -c '^Package: testrepo-keyring$' "${packages}")" -eq 1 ]]
+    assert_package "${packages}" testrepo-keyring "3:2030-01-01"
 }

@@ -163,10 +163,11 @@ same_keyring_keys() {
         keyring_ships_keys "$1" "${extracted}/etc/apt/trusted.gpg.d"
 }
 
-# unix time of a keyring version 1:YYYY-MM-DD[.HHMMSS], fails for other formats
+# epoch and unix time of a keyring version <epoch>:YYYY-MM-DD[.HHMMSS], prints "<epoch> <time>",
+# fails for other formats
 keyring_version_epoch() {
-    [[ "$1" =~ ^1:([0-9]{4}-[0-9]{2}-[0-9]{2})(\.([0-9]{2})([0-9]{2})([0-9]{2}))?$ ]] || return 1
-    date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[3]:-00}:${BASH_REMATCH[4]:-00}:${BASH_REMATCH[5]:-00}" +%s
+    [[ "$1" =~ ^([0-9]+):([0-9]{4}-[0-9]{2}-[0-9]{2})(\.([0-9]{2})([0-9]{2})([0-9]{2}))?$ ]] || return 1
+    echo "${BASH_REMATCH[1]} $(date -u -d "${BASH_REMATCH[2]} ${BASH_REMATCH[4]:-00}:${BASH_REMATCH[5]:-00}:${BASH_REMATCH[6]:-00}" +%s)"
 }
 if [[ -n "${SIGNING_KEY}" ]]; then
     signing_enabled="1"
@@ -203,7 +204,12 @@ published_index="${tmpdir}/published-index"
 fetch_published() {
     # the query string bypasses CDN caches (e.g. GitHub Pages caches for up to 10 minutes), redirects are followed
     # (e.g. github.io to a custom domain)
-    curl -sS -L --retry 2 -o "$2" -w '%{http_code}' "${published_url}$1?apt-repo-action=${RANDOM}${RANDOM}" \
+    local proto_redir="=http,https"
+    # an https URL must not be downgraded by a redirect
+    if [[ "${published_url}" == https://* ]]; then
+        proto_redir="=https"
+    fi
+    curl -sS -L --proto-redir "${proto_redir}" --retry 2 -o "$2" -w '%{http_code}' "${published_url}$1?apt-repo-action=${RANDOM}${RANDOM}" \
         2>"${tmpdir}/curl.err" || true
 }
 
@@ -241,7 +247,8 @@ published_release_verified() {
     gpg --export "${fingerprints[@]}" >"${keyring}"
     # any valid signature of a current key, others (e.g. a removed key during rotation) may stay unverifiable
     for fingerprint in "${fingerprints[@]}"; do
-        if gpgv --keyring "${keyring}" --status-fd 1 "$1.gpg" "$1" 2>/dev/null | grep -q "^\[GNUPG:\] VALIDSIG ${fingerprint} "; then
+        # VALIDSIG <signing (sub)key fingerprint> ... <primary key fingerprint>
+        if gpgv --keyring "${keyring}" --status-fd 1 "$1.gpg" "$1" 2>/dev/null | grep -qE "^\[GNUPG:\] VALIDSIG .* ${fingerprint}$"; then
             return 0
         fi
     done
@@ -257,7 +264,7 @@ load_published_index() {
     if [[ "${published_url}" == http://* ]]; then
         echo "::warning title=Insecure published-url::${published_url} is not HTTPS, the published index could be tampered with in transit."
     fi
-    local release="${tmpdir}/published-Release" code component arch suffix path packages="${tmpdir}/published-Packages" listed
+    local release="${tmpdir}/published-Release" code component arch suffix path packages="${tmpdir}/published-Packages" listed sha
     code="$(fetch_published "dists/${codename}/Release" "${release}")"
     case "${code}" in
     200) ;;
@@ -273,12 +280,16 @@ load_published_index() {
     # trust the index only if it is signed by a current signing key, the downloaded keyring and packages end up in
     # the new repo signed by these keys
     if [[ -n "${signing_enabled}" ]] && ! published_release_verified "${release}"; then
-        echo "::warning title=Published repository not verified::${published_url}dists/${codename}/Release is not signed by any key of signing-key (e.g. previously unsigned or replaced without transition), published packages are not checked."
+        echo "::warning title=Published repository not verified::${published_url}dists/${codename}/Release is not signed by any key of signing-key (e.g. previously unsigned or a key replaced without transition period), published packages are not checked: changed packages are not detected (also not with fail-on-changed-package) and the keyring version is not checked against the published one in this run."
         return 0
     fi
     local release_components release_archs
-    read -r -a release_components < <(awk -F': ' '$1 == "Components" { print $2 }' "${release}")
-    read -r -a release_archs < <(awk -F': ' '$1 == "Architectures" { print $2 }' "${release}")
+    read -r -a release_components < <(awk -F': ' '$1 == "Components" { print $2 }' "${release}") || true
+    read -r -a release_archs < <(awk -F': ' '$1 == "Architectures" { print $2 }' "${release}") || true
+    if [[ "${#release_components[@]}" -eq 0 || "${#release_archs[@]}" -eq 0 ]]; then
+        echo "::warning title=Published repository unavailable::${published_url}dists/${codename}/Release lists no Components or Architectures, published packages are not checked."
+        return 0
+    fi
     for component in "${release_components[@]}"; do
         for arch in "${release_archs[@]}"; do
             [[ "${arch}" != "source" ]] || continue
@@ -419,8 +430,10 @@ if [[ -n "${signing_enabled}" ]]; then
         gpg --export "${fingerprint}" >"${keyring_dir}/trusted.gpg.d/${keyring_file}"
         keyring_files+=("${keyring_file}")
     done
-    # epoch prefix 1: keeps upgrades working from the former (unix timestamp) versions,
-    # the time suffix sorts after the former date-only versions and separates key updates on the same day
+    # version <deb epoch>:YYYY-MM-DD.HHMMSS of the newest key material. Epoch 1 keeps upgrades working from the former
+    # (unix timestamp) versions, the time suffix sorts after the former date-only versions and separates key updates
+    # on the same day. The deb epoch is raised if needed, so a higher version than the published one is always possible.
+    keyring_deb_epoch=1
     keyring_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
 
     # never publish a lower or equal version for different keys (e.g. after removing a key or key material),
@@ -428,26 +441,43 @@ if [[ -n "${signing_enabled}" ]]; then
     published_keyring="$(newest_published_keyring)"
     if [[ -n "${published_keyring}" ]]; then
         published_version="$(dpkg-deb -f "${published_keyring}" Version)"
-        if keyring_ships_keys "${published_keyring}" "${keyring_dir}/trusted.gpg.d"; then
-            if [[ "${published_version}" == 1:* ]]; then
-                keyring_version="${published_version#1:}"
-                # same mtime too, so an unchanged rebuild is identical to the published package
-                keyring_epoch="$(keyring_version_epoch "${published_version}" || echo "${keyring_epoch}")"
+        published_parsed=""
+        if published_parsed="$(keyring_version_epoch "${published_version}")"; then
+            read -r published_deb_epoch published_time <<<"${published_parsed}"
+        else
+            published_parsed=""
+            # other format, e.g. set manually: its epoch, if any
+            published_deb_epoch=0
+            if [[ "${published_version}" =~ ^([0-9]+): ]]; then
+                published_deb_epoch="${BASH_REMATCH[1]}"
             fi
+        fi
+        if [[ -n "${published_parsed}" ]] && keyring_ships_keys "${published_keyring}" "${keyring_dir}/trusted.gpg.d"; then
+            # same keys: same version and mtime, so an unchanged rebuild is identical to the published package
+            keyring_deb_epoch="${published_deb_epoch}"
+            keyring_version="${published_version#*:}"
+            keyring_epoch="${published_time}"
             # downloaded via published-url: keep the published file, it ships exactly the current keys
             if [[ "${published_keyring}" == "${published_keyring_dir}/"* ]]; then
                 mkdir -p "${published_dir}"
                 cp "${published_keyring}" "${published_dir}/"
             fi
-        elif dpkg --compare-versions "1:${keyring_version}" le "${published_version}"; then
-            if published_epoch="$(keyring_version_epoch "${published_version}")"; then
-                keyring_epoch="$((published_epoch + 1))"
-                bumped_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
-                echo "::notice title=Keyring version bumped::The keys changed, but 1:${keyring_version} would not be higher than the published ${published_version}, using 1:${bumped_version}."
-                keyring_version="${bumped_version}"
-            else
-                echo "::error title=Keyring version not higher::The keys changed, but 1:${keyring_version} is not higher than the published ${published_version} (unknown version format), clients would not get the new keys. Remove the published keyring package or publish a higher version manually."
-                exit 1
+        else
+            # other keys (or a foreign version format): a higher version than the published one, within its epoch
+            if [[ "${published_deb_epoch}" -gt "${keyring_deb_epoch}" ]]; then
+                keyring_deb_epoch="${published_deb_epoch}"
+            fi
+            if ! dpkg --compare-versions "${keyring_deb_epoch}:${keyring_version}" gt "${published_version}"; then
+                if [[ -n "${published_parsed}" ]]; then
+                    keyring_epoch="$((published_time + 1))"
+                    bumped_version="${keyring_deb_epoch}:$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
+                    echo "::notice title=Keyring version bumped::The keys changed, but ${keyring_deb_epoch}:${keyring_version} would not be higher than the published ${published_version}, using ${bumped_version}."
+                else
+                    keyring_deb_epoch="$((published_deb_epoch + 1))"
+                    bumped_version="${keyring_deb_epoch}:${keyring_version}"
+                    echo "::notice title=Keyring epoch raised::The published ${published_version} has another version format and is not lower than ${published_deb_epoch}:${keyring_version}, using ${bumped_version}."
+                fi
+                keyring_version="${bumped_version#*:}"
             fi
         fi
     elif [[ -n "$(find_packages "${import_dir}")" ]]; then
@@ -466,6 +496,7 @@ if [[ -n "${signing_enabled}" ]]; then
     # shellcheck disable=SC2016
     KEYRING_NAME="${keyring_name}" \
         KEYRING_VERSION="${keyring_version}" \
+        KEYRING_EPOCH="${keyring_deb_epoch}" \
         KEYRING_MTIME="${keyring_mtime}" \
         KEYRING_CONTENTS="[${keyring_contents}]" \
         KEYRING_SECTION="${section:-misc}" \
@@ -473,7 +504,7 @@ if [[ -n "${signing_enabled}" ]]; then
         MAINTAINER="${maintainer}" \
         REPO_NAME="${repo_name}" \
         HOMEPAGE="${homepage}" \
-        envsubst '${KEYRING_NAME} ${KEYRING_VERSION} ${KEYRING_MTIME} ${KEYRING_CONTENTS} ${KEYRING_SECTION} ${KEYRING_PRIORITY} ${MAINTAINER} ${REPO_NAME} ${HOMEPAGE}' \
+        envsubst '${KEYRING_NAME} ${KEYRING_VERSION} ${KEYRING_EPOCH} ${KEYRING_MTIME} ${KEYRING_CONTENTS} ${KEYRING_SECTION} ${KEYRING_PRIORITY} ${MAINTAINER} ${REPO_NAME} ${HOMEPAGE}' \
         <"${script_dir}/keyring-nfpm.yaml" >"${keyring_dir}/keyring-nfpm.yaml"
 
     # contents src paths are relative to the keyring dir

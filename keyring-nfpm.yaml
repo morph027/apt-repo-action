@@ -2,7 +2,8 @@
 # nfpm config template for the keyring package, rendered by repo.sh via envsubst
 name: ${KEYRING_NAME}
 arch: all
-epoch: 1
+# 1 unless raised above a published version in another format
+epoch: ${KEYRING_EPOCH}
 version: ${KEYRING_VERSION}
 version_schema: none
 maintainer: ${MAINTAINER}

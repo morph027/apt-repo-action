@@ -93,7 +93,9 @@ the package index of `published-url` (defaults to the first URL of `import-from-
 
 For signed repos the index is only used if its `Release` is signed by a key of `signing-key`, and the `Packages` indexes have to
 match the hashes in `Release`, as downloaded packages end up in the new, signed repo. A published keyring package is only
-republished if it ships exactly the current keys. Use an `https://` URL, `http://` gives a warning.
+republished if it ships exactly the current keys. Use an `https://` URL, `http://` gives a warning, redirects from `https://` must
+stay on `https://`. The age of the published `Release` is not checked: someone able to write to the published site (or to intercept
+plain HTTP) could serve an older, still validly signed `Release` and hide newer published packages from the check.
 
 Without any of these, a rebuild replaces a published package silently.
 
@@ -215,7 +217,8 @@ imported and published again.
 The keyring package version is derived from the newest timestamp of the signing key material (new expiry date, new subkey, new
 signature, revocation, added key). If the keys differ from the newest published keyring package but the version would not be higher
 (e.g. after removing a key or key material), the published version plus one second is used instead, so clients always get the change.
-If the published version has another format (e.g. set manually), the run fails instead of publishing a version clients would not upgrade to.
+The version keeps the epoch of the published one (normally `1:`); if the published version has another format (e.g. set manually)
+and cannot be exceeded otherwise, the epoch is raised.
 If the keys are unchanged, the published version is kept: if only package metadata differs (`maintainer`, `homepage`, `section`,
 `priority` or the nfpm version), the published keyring package stays with a notice, those changes are published with the next key update.
 

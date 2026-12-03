@@ -557,3 +557,51 @@ fix_release() {
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): hello_1.0_amd64.deb in scan-dir differs from the published copy"* ]]
     cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
 }
+
+# signing key whose primary can only certify, signing uses a subkey: subkey_signing_key <name> <epoch>
+subkey_signing_key() {
+    dated_gpg "$1" "$2" --quick-gen-key "$1 <$1@example.invalid>" ed25519 cert 0
+    dated_gpg "$1" "$(($2 + 1))" --quick-add-key "$(dated_key "$1" fingerprint)" ed25519 sign 0
+}
+
+@test "published-url verifies an index signed by a signing subkey" {
+    subkey_signing_key sub 1577836800
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys sub)"
+    serve_source_repo
+    gpgconf --kill all
+    changed_rebuild
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Published repository not verified"* ]]
+    # the signed, verified path keeps the published package
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
+    cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+}
+
+@test "published-url bumps the keyring after removing a subkey-signed key, without import" {
+    # key material: one 2020-01-01 00:00:01, two 2021-01-01 00:00:01 (UTC)
+    subkey_signing_key one 1577836800
+    subkey_signing_key two 1609459200
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys one two)"
+    serve_source_repo
+    gpgconf --kill all
+    SIGNING_KEY="$(dated_keys two)"
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Published repository not verified"* ]]
+    [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
+    assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" testrepo-keyring "1:2021-01-01.000002"
+}
+
+@test "published-url warns about a Release without Components or Architectures" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    sed -i '/^Components:/d' "${SOURCE_REPO}/dists/testrepo/Release"
+    make_deb new 1.0 amd64
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"lists no Components or Architectures, published packages are not checked"* ]]
+}
