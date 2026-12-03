@@ -26,6 +26,7 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | `import-from-repo-regex` | `false` | `n/a` | `find -regex` pattern applied to imported packages, see the example in [Usage Example](#usage-example). Keep the keyring package (`_all.deb`) for signed repos, see [Key rotation](#key-rotation). |
 | `import-from-repo-failure-allow` | `false` | `n/a` | Do not fail on import errors (e.g. first run). |
 | `fail-on-changed-package` | `false` | `false` | Fail if a package differs from the published one with the same name, version and architecture (e.g. rebuilt without a version bump). Otherwise the published one is kept with a warning, see [Changed packages](#changed-packages). |
+| `published-url` | `false` | first URL of `import-from-repo-url` | URL of the currently published repo, e.g. the `base_url` output of `actions/configure-pages`. Its package index keeps published packages and the keyring version consistent, see [Changed packages](#changed-packages). |
 | `maintainer` | `false` | `apt-repo-action@${GITHUB_REPOSITORY_OWNER}` | Package maintainer for keyring package (signed repos only). |
 | `homepage` | `false` | `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}` | Homepage for keyring package (signed repos only). |
 | `override` | `false` | `n/a` | Optional override file (see [man page](https://manpages.debian.org/unstable/reprepro/reprepro.1.en.html#OVERRIDE_FILES)) |
@@ -70,22 +71,27 @@ Only clients using the keyring package follow a rotation automatically. Clients 
 `/etc/apt/trusted.gpg.d/` have to replace it manually, clients that skipped the transition period are locked out until
 they fetch the new key. The summary step of the [Usage Example](#usage-example) sets clients up with the keyring package.
 
-The version check needs the published keyring package: either use `import-from-repo-url` (and include the keyring package
-in `import-from-repo-regex`, it is an `_all.deb`), or keep the reprepro state in `scan-dir/.repo`. Otherwise removing a key
-republishes the same version with other keys, which clients never upgrade to. If packages were imported but no keyring
-package, the action warns about it. A key that can sign for less than 30 days produces a warning, an expired one fails the run.
+The version check needs the published keyring package: set `published-url` (e.g. the `base_url` of `actions/configure-pages`,
+see the [Usage Example](#usage-example)), use `import-from-repo-url` (including the keyring package, an `_all.deb`, in
+`import-from-repo-regex`), or keep the reprepro state in `scan-dir/.repo`. Otherwise removing a key republishes the same version
+with other keys, which clients never upgrade to. If packages were imported but no keyring package, the action warns about it.
+A key that can sign for less than 30 days produces a warning, an expired one fails the run.
 
 `SignWith` of an existing reprepro config in `scan-dir/.repo` is always set to the keys of `signing-key`.
 
 ## Changed packages
 
 A package rebuilt with the same name, version and architecture but different content would replace the published pool file under the
-same name, clients get hash sum mismatches (e.g. while the CDN still serves the old index). If the published package is known, imported
-via `import-from-repo-url` or in the reprepro state in `scan-dir/.repo`, it is kept and a warning is shown. With
-`fail-on-changed-package: true` the action fails instead. Bump the version to publish a changed package.
+same name, clients get hash sum mismatches (e.g. while the CDN still serves the old index). If the published package is known, it is
+kept and a warning is shown. With `fail-on-changed-package: true` the action fails instead. Bump the version to publish a changed package.
 
-Packages the run cannot see (no import, filtered by `import-from-repo-regex`, import failed with `import-from-repo-failure-allow`) are
-not checked, a rebuild replaces them silently.
+The published package is known if it is imported via `import-from-repo-url`, in the reprepro state in `scan-dir/.repo`, or listed in
+the package index of `published-url` (defaults to the first URL of `import-from-repo-url`). With `published-url`, only the index
+(`Release`, `Packages`) is downloaded, plus the published versions of changed packages and the newest keyring package. Pass the
+`base_url` output of `actions/configure-pages` as in the [Usage Example](#usage-example). If the published repo does not exist yet
+(first run) or cannot be fetched, the check is skipped with a notice or warning. Source packages are not checked.
+
+Without any of these, a rebuild replaces a published package silently.
 
 ## Development
 
@@ -135,6 +141,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
       - name: Setup Pages
+        id: pages
         uses: actions/configure-pages@v4
       - name: Create packages
         run: |
@@ -147,6 +154,8 @@ jobs:
           repo-name: ${{ env.REPO_NAME }}
           # for an unsigned repo (not recommended), omit signing-key and set allow-unsigned: true
           signing-key: ${{ secrets.SIGNING_KEY }}
+          # keeps published packages and the keyring version consistent, see "Changed packages"
+          published-url: ${{ steps.pages.outputs.base_url }}
           codename: ${{ env.CODENAME }}
           components: ${{ env.COMPONENTS }}
           architectures: ${{ env.ARCHITECTURES }}

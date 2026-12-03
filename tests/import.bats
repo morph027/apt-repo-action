@@ -326,3 +326,95 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main" IMPORT_FROM_REPO_REGEX="
     run -0 "${ROOT}/repo.sh"
     [[ "${output}" != *"Published keyring package not imported"* ]]
 }
+
+# --- published-url ---------------------------------------------------------------
+
+# rebuild hello 1.0 of the source repo with different content into scan-dir
+changed_rebuild() {
+    echo changed >>"${BATS_TEST_TMPDIR}/build/hello_1.0_amd64/usr/share/doc/hello/README"
+    dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/build/hello_1.0_amd64" "${SCAN_DIR}/hello_1.0_amd64.deb" >/dev/null
+    run ! cmp -s "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "${SCAN_DIR}/hello_1.0_amd64.deb"
+}
+
+@test "published-url keeps the published package over a changed rebuild, without import" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    changed_rebuild
+    # without trailing slash, like the base_url of actions/configure-pages
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
+    # unchanged published packages are not downloaded
+    [[ ! -e "$(repo_dir)/pool/main/n/noarch" ]]
+}
+
+@test "published-url with fail-on-changed-package fails for a changed rebuild" {
+    export ALLOW_UNSIGNED="true" FAIL_ON_CHANGED_PACKAGE="true"
+    serve_source_repo
+    changed_rebuild
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -1 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::error title=Changed packages::1 package(s) differ"* ]]
+    [[ -z "$(repo_dir)" ]]
+}
+
+@test "published-url accepts an unchanged rebuild silently" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    cp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "${SCAN_DIR}/"
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Package not replaced"* && "${output}" != *"published packages are not checked"* ]]
+    assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" hello 1.0
+}
+
+@test "published-url defaults to the first import-from-repo-url" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    changed_rebuild
+    # no import run, the URL alone enables the check
+    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main
+deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Package not replaced::hello_1.0_amd64.deb differs"* ]]
+    cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
+}
+
+@test "published-url without a published repo (first run) only notices" {
+    export ALLOW_UNSIGNED="true"
+    mkdir -p "${BATS_TEST_TMPDIR}/empty-site"
+    serve_dir "${BATS_TEST_TMPDIR}/empty-site"
+    make_deb hello 1.0 amd64
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::notice title=No published repository::"* ]]
+    assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" hello 1.0
+}
+
+@test "published-url unreachable only warns" {
+    require python3
+    export ALLOW_UNSIGNED="true"
+    port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    make_deb hello 1.0 amd64
+    export PUBLISHED_URL="http://127.0.0.1:${port}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::warning title=Published repository unavailable::"* ]]
+}
+
+@test "published-url provides the published keyring for the version check, without import" {
+    # key 1 from 2020-01-01, key 2 from 2021-01-01 (UTC)
+    dated_gpg one 1577836800 --quick-gen-key "One <one@example.invalid>" ed25519 sign 20y
+    dated_gpg two 1609459200 --quick-gen-key "Two <two@example.invalid>" ed25519 sign 20y
+    export SIGNING_KEY
+    SIGNING_KEY="$(dated_keys one two)"
+    serve_source_repo
+    SIGNING_KEY="$(dated_keys two)"
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    # the published keyring is kept, the new one is higher
+    assert_package "${packages}" testrepo-keyring "1:2021-01-01.000000"
+    assert_package "${packages}" testrepo-keyring "1:2021-01-01.000001"
+}

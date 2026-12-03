@@ -112,7 +112,7 @@ set_signwith() {
 # newest published keyring package (imported or in an existing reprepro state), empty if none
 newest_published_keyring() {
     local deb version newest="" newest_version="" dirs=()
-    for dir in "${import_dir}" "${scan_dir}/.repo/${repo_name}/pool"; do
+    for dir in "${import_dir}" "${published_dir}" "${scan_dir}/.repo/${repo_name}/pool"; do
         if [[ -n "${dir}" && -d "${dir}" ]]; then
             dirs+=("${dir}")
         fi
@@ -163,6 +163,107 @@ elif [[ "${ALLOW_UNSIGNED,,}" != "true" ]]; then
 else
     echo "::warning title=Unsigned repository::No signing-key provided, so the repository will be published unsigned. Without a signature, clients cannot verify that packages are authentic and untampered, and APT will only accept the repo when explicitly marked as trusted (e.g. [trusted=yes]). Providing a signing-key is strongly recommended."
 fi
+
+# the currently published repository (e.g. the GitHub Pages base_url), to keep published packages and the keyring
+# version consistent even without (full) import. Falls back to the first URL of import-from-repo-url.
+published_url="${PUBLISHED_URL:-}"
+if [[ -z "${published_url}" && -n "${IMPORT_FROM_REPO:-}" ]]; then
+    published_url="$(grep -oE 'https?://[^[:space:]]+' <<<"${IMPORT_FROM_REPO}" | head -n1)"
+fi
+if [[ -n "${published_url}" && "${published_url}" != */ ]]; then
+    published_url+="/"
+fi
+# published packages kept for this run (conflicting rebuilds, newest keyring) and the published index:
+# one "<package> <version> <architecture> <sha256> <filename>" line per package
+published_dir="${tmpdir}/published"
+published_index="${tmpdir}/published-index"
+: >"${published_index}"
+
+# fetch_published <path below the published url> <destination>, prints the HTTP status (000 on errors)
+fetch_published() {
+    # the query string bypasses CDN caches (e.g. GitHub Pages caches for up to 10 minutes)
+    curl -sS --retry 2 -o "$2" -w '%{http_code}' "${published_url}$1?apt-repo-action=${RANDOM}${RANDOM}" 2>/dev/null || true
+}
+
+# download a published package (verified against the published index) to published_download:
+# download_published <filename> <sha256> <dir>
+download_published() {
+    published_download="$3/${1##*/}"
+    mkdir -p "$3"
+    if [[ "$(fetch_published "$1" "${published_download}")" != "200" ]] ||
+        [[ "$(sha256sum "${published_download}" | cut -d' ' -f1)" != "$2" ]]; then
+        echo "::error title=Published package unavailable::Could not download ${published_url}$1 matching the published index."
+        exit 1
+    fi
+}
+
+load_published_index() {
+    [[ -n "${published_url}" ]] || return 0
+    local release="${tmpdir}/published-Release" code component arch suffix path packages="${tmpdir}/published-Packages"
+    code="$(fetch_published "dists/${codename}/Release" "${release}")"
+    case "${code}" in
+    200) ;;
+    404)
+        echo "::notice title=No published repository::${published_url}dists/${codename}/Release not found (e.g. first run), published packages are not checked."
+        return 0
+        ;;
+    *)
+        echo "::warning title=Published repository unavailable::Could not fetch ${published_url}dists/${codename}/Release (HTTP ${code}), published packages are not checked."
+        return 0
+        ;;
+    esac
+    local release_components release_archs
+    read -r -a release_components < <(awk -F': ' '$1 == "Components" { print $2 }' "${release}")
+    read -r -a release_archs < <(awk -F': ' '$1 == "Architectures" { print $2 }' "${release}")
+    for component in "${release_components[@]}"; do
+        for arch in "${release_archs[@]}"; do
+            [[ "${arch}" != "source" ]] || continue
+            for suffix in "" .gz .xz; do
+                path="${component}/binary-${arch}/Packages${suffix}"
+                grep -q " ${path}$" "${release}" || continue
+                code="$(fetch_published "dists/${codename}/${path}" "${packages}${suffix}")"
+                if [[ "${code}" != "200" ]]; then
+                    echo "::warning title=Published repository unavailable::Could not fetch ${published_url}dists/${codename}/${path} (HTTP ${code}), its packages are not checked."
+                    break
+                fi
+                case "${suffix}" in
+                "") cat "${packages}" ;;
+                .gz) gzip -dc "${packages}${suffix}" ;;
+                .xz) xz -dc "${packages}${suffix}" ;;
+                esac | awk '
+                    function flush() { if (p != "") print p, v, a, s, f; p = v = a = s = f = "" }
+                    /^Package: / { p = $2 } /^Version: / { v = $2 } /^Architecture: / { a = $2 }
+                    /^SHA256: / { s = $2 } /^Filename: / { f = $2 }
+                    /^[[:space:]]*$/ { flush() }
+                    END { flush() }
+                ' >>"${published_index}"
+                break
+            done
+        done
+    done
+    sort -u -o "${published_index}" "${published_index}"
+    # the newest published keyring package, for the keyring version check
+    if [[ -n "${signing_enabled}" ]]; then
+        local name version sha filename newest="" newest_version="" newest_sha=""
+        while read -r name version _ sha filename; do
+            if [[ -z "${newest}" ]] || dpkg --compare-versions "${version}" gt "${newest_version}"; then
+                newest="${filename}"
+                newest_version="${version}"
+                newest_sha="${sha}"
+            fi
+        done < <(awk -v name="${keyring_name}" '$1 == name' "${published_index}")
+        if [[ -n "${newest}" ]]; then
+            download_published "${newest}" "${newest_sha}" "${published_dir}"
+        fi
+    fi
+}
+
+# published entry of a package: published_entry <package> <version> <architecture>, prints "<sha256> <filename>"
+published_entry() {
+    awk -v p="$1" -v v="$2" -v a="$3" '$1 == p && $2 == v && $3 == a { print $4, $5; exit }' "${published_index}"
+}
+
+load_published_index
 
 if [[ -n "${signing_enabled}" ]]; then
     # import signing key into a fresh keyring: no old signatures merge into the exported key and neither
@@ -370,11 +471,29 @@ fi
 
 # add packages, in order of precedence for the same name/version/arch:
 # 1. imported (already published, pool files must not change under the same name)
-# 2. the freshly built keyring package
-# 3. scan-dir
+# 2. downloaded from the published repo (newest keyring, published versions of changed rebuilds)
+# 3. the freshly built keyring package
+# 4. scan-dir
 mapfile -t imported_packages < <(find_packages "${import_dir}")
 mapfile -t scanned_packages < <(find_packages "${scan_dir}")
-packages=("${imported_packages[@]}")
+if [[ -s "${published_index}" ]]; then
+    # rebuilds that differ from the published package with the same name/version/arch: keep the published one
+    rebuilt_packages=("${scanned_packages[@]}")
+    if [[ -n "${signing_enabled}" ]]; then
+        rebuilt_packages+=("${keyring_debs[@]}")
+    fi
+    for package in "${rebuilt_packages[@]}"; do
+        [[ "${package##*.}" == "deb" ]] || continue
+        read -r published_sha published_filename < <(published_entry "$(dpkg -f "${package}" Package)" \
+            "$(dpkg -f "${package}" Version)" "$(dpkg -f "${package}" Architecture)") || continue
+        package_sha="$(sha256sum "${package}" | cut -d' ' -f1)"
+        if [[ "${package_sha}" != "${published_sha}" && ! -e "${published_dir}/${published_filename##*/}" ]]; then
+            download_published "${published_filename}" "${published_sha}" "${published_dir}"
+        fi
+    done
+fi
+mapfile -t published_packages < <(find_packages "${published_dir}")
+packages=("${imported_packages[@]}" "${published_packages[@]}")
 if [[ -n "${signing_enabled}" ]]; then
     packages+=("${keyring_debs[@]}")
 fi

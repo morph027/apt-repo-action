@@ -80,6 +80,11 @@ inputs:
       Fail if a package differs from the published one with the same name, version and architecture
       (e.g. rebuilt without bumping the version). Otherwise the published one is kept with a warning.
     default: 'false'
+  published-url:
+    description: >-
+      URL of the currently published repository, e.g. the base_url output of actions/configure-pages.
+      Its package index is used to keep published packages and the keyring version consistent.
+      If unset, the first URL of import-from-repo-url is used.
   maintainer:
     description: >-
       Package maintainer for keyring package (signed repositories only).
@@ -173,3 +178,5 @@ runs:
         HOMEPAGE: ${{ inputs.homepage }}
         OVERRIDE: ${{ inputs.override }}
         FAIL_ON_CHANGED_PACKAGE: ${{ inputs.fail-on-changed-package }}
+        PUBLISHED_URL: ${{ inputs.published-url }}
+        IMPORT_FROM_REPO: ${{ inputs.import-from-repo-url }}
