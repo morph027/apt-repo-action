@@ -296,3 +296,25 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     grep -q 'testrepo-keyring-1609459200.gpg' "${BATS_TEST_TMPDIR}/contents"
     run ! grep -q 'testrepo-keyring-1577836800.gpg' "${BATS_TEST_TMPDIR}/contents"
 }
+
+@test "the import-from-repo-regex example of the README keeps arm64 and the keyring package" {
+    require apt-mirror
+    regex="$(sed -n "s/^ *import-from-repo-regex: '\(.*\)'$/\1/p" "${ROOT}/README.md")"
+    [[ -n "${regex}" ]]
+    # action.yml shows the same example
+    grep -qF -- "${regex}" "${ROOT}/action.yml"
+    export SIGNING_KEY
+    SIGNING_KEY="$(cat "${BATS_FILE_TMPDIR}/plain.asc")"
+    serve_source_repo
+    gpgconf --kill all
+    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main
+deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main" IMPORT_FROM_REPO_REGEX="${regex}"
+    run_import -0
+    [[ -f "${IMPORT_DIR}/hello_1.0_arm64.deb" ]]
+    [[ -f "${IMPORT_DIR}/noarch_1.0_all.deb" ]]
+    [[ -n "$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*_all.deb')" ]]
+    [[ ! -e "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
+    export ARCHITECTURES="amd64 arm64"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Published keyring package not imported"* ]]
+}

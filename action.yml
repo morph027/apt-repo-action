@@ -70,7 +70,8 @@ inputs:
       Workaround for immutable GH actions cache.
   import-from-repo-regex:
     description: >-
-      Regex to apply to imported packages, e.g. filter for `^.*arm64.*\.deb`.
+      find -regex pattern applied to imported packages, e.g. `^.*_\(arm64\|all\)\.deb`
+      (keep the keyring package, an _all.deb, for signed repositories).
   import-from-repo-failure-allow:
     description: >-
       Do not fail on import errors (e.g. first run).

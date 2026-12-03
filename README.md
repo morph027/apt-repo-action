@@ -23,7 +23,7 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | `signing-key-passphrase` | `false` | `n/a` | Passphrase for `signing-key` (if the key is protected), the same for all keys. Please use secrets! |
 | `allow-unsigned` | `false` | `false` | Set to `true` to explicitly publish an unsigned repo when `signing-key` is empty (no `SignWith`, no `gpg.key`, no keyring package). Without it, an empty `signing-key` fails the action. Not recommended, see [Unsigned repositories](#unsigned-repositories). |
 | `import-from-repo-url` | `false` | `n/a` | Import existing packages from this repo url. Workaround for immutable GH actions cache. |
-| `import-from-repo-regex` | `false` | `n/a` | Regex to apply to imported packages, e.g. filter for `^.*\(arm64\|all\)\.deb`. Keep the keyring package (`_all.deb`) for signed repos, see [Key rotation](#key-rotation). |
+| `import-from-repo-regex` | `false` | `n/a` | `find -regex` pattern applied to imported packages, see the example in [Usage Example](#usage-example). Keep the keyring package (`_all.deb`) for signed repos, see [Key rotation](#key-rotation). |
 | `import-from-repo-failure-allow` | `false` | `n/a` | Do not fail on import errors (e.g. first run). |
 | `maintainer` | `false` | `apt-repo-action@${GITHUB_REPOSITORY_OWNER}` | Package maintainer for keyring package (signed repos only). |
 | `homepage` | `false` | `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}` | Homepage for keyring package (signed repos only). |
@@ -207,4 +207,11 @@ If the keys are unchanged, the published version is kept: if only package metada
             deb-amd64 https://your-github-handle.github.io/your-github-repo-name/ jammy main
             deb-arm64 https://your-github-handle.github.io/your-github-repo-name/ jammy main
 ...
+```
+
+To import only some packages, set `import-from-repo-regex` (a `find -regex` pattern on the full path). For signed repos, keep the
+keyring package (`_all.deb`), e.g. to import arm64 and architecture independent packages only:
+
+```yaml
+          import-from-repo-regex: '^.*_\(arm64\|all\)\.deb'
 ```

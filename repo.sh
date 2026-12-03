@@ -61,8 +61,11 @@ find_packages() {
 }
 
 # key ids of all SignWith fields of a reprepro distributions file, one per line (incl. continuation lines)
+# like reprepro, "#" lines are ignored and do not end a field
 signwith_values() {
     awk '
+        { sub(/\r$/, "") }
+        /^#/ { next }
         /^[^[:space:]]/ { in_signwith = (tolower($0) ~ /^signwith:/); if (in_signwith) sub(/^[^:]*:/, "") }
         /^[[:space:]]*$/ { in_signwith = 0 }
         in_signwith { for (i = 1; i <= NF; i++) print $i }
@@ -71,7 +74,7 @@ signwith_values() {
 
 # set SignWith of every stanza (empty value: remove it), set_signwith <distributions file> <key ids>
 # field names are case-insensitive for reprepro, stanzas are separated by blank lines,
-# continuation lines (leading whitespace) belong to the previous field
+# continuation lines (leading whitespace) belong to the previous field, "#" lines are kept and do not end a field
 set_signwith() {
     awk -v signwith="${2:+SignWith: $2}" '
         function flush() {
@@ -80,11 +83,12 @@ set_signwith() {
             n = 0; fields = 0
         }
         /^[[:space:]]*$/ { flush(); in_signwith = 0; print; next }
+        /^#/ { buf[++n] = $0; next }
         /^[^[:space:]]/ { in_signwith = (tolower($0) ~ /^signwith:/) }
         in_signwith { next }
         {
             buf[++n] = $0
-            if ($0 !~ /^[[:space:]#]/) fields = 1
+            fields = 1
         }
         END { flush() }
     ' "$1" >"$1.new"
@@ -254,7 +258,7 @@ if [[ -n "${signing_enabled}" ]]; then
     elif [[ -n "$(find_packages "${import_dir}")" ]]; then
         # packages were imported, but not the keyring (e.g. filtered by import-from-repo-regex): a removed key could
         # be republished with the same version, which clients never upgrade to
-        echo "::warning title=Published keyring package not imported::Packages were imported, but no ${keyring_name} package. Include it in import-from-repo-regex, otherwise removing a key from signing-key may not reach clients (see README, Key rotation)."
+        echo "::warning title=Published keyring package not imported::Packages were imported, but no ${keyring_name} package. If this repository was signed before, include the keyring package in import-from-repo-regex, otherwise removing a key from signing-key may not reach clients (see README, Key rotation). On the first signed run this can be ignored."
     fi
     keyring_mtime="$(date -u -d "@${keyring_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
 

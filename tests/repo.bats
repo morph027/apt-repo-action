@@ -1214,3 +1214,31 @@ rotate_to_newer_key() {
     [[ "${output}" == *"::warning title=Published keyring package not imported::"* ]]
     assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" old
 }
+
+@test "a comment inside a multi-line SignWith does not end it (like reprepro)" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nArchitectures: amd64\nSignWith: 0123456789ABCDEF\n# keep me\n FEDCBA9876543210\nComponents: main\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    dir="$(repo_dir)"
+    grep -qx "Architectures: amd64" "${dir}/dists/testrepo/Release"
+    grep -qx "Components: main" "${dir}/dists/testrepo/Release"
+    verify_signature "${dir}" testrepo "${dir}/gpg.key"
+    conf="$(find "${TMPDIR}" -path '*/.repo/testrepo/conf/distributions')"
+    run ! grep -q FEDCBA9876543210 "${conf}"
+    grep -qx "# keep me" "${conf}"
+}
+
+@test "no SignWith notice for an unchanged SignWith in a CRLF config" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    fpr="$(gpg --show-keys --with-colons "${BATS_FILE_TMPDIR}/plain.asc" | awk -F: '/^fpr/ { print $10; exit }')"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\r\nComponents: main\r\nArchitectures: amd64\r\nSignWith: %s\r\n' "${fpr}" \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"title=SignWith"* ]]
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+}
