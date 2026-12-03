@@ -650,3 +650,17 @@ published_with_unusable_subkey() {
     [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
     [[ "${output}" != *"Package not replaced"* ]]
 }
+
+@test "published-url accepts an index signed by a revoked subkey and a valid key together" {
+    published_with_unusable_subkey revoke
+    # the published Release gets an additional signature of a second, valid key
+    dated_gpg other 1577836900 --quick-gen-key "Other <other@example.invalid>" ed25519 sign 0
+    local release="${SOURCE_REPO}/dists/testrepo/Release" signatures="${BATS_TEST_TMPDIR}/other.sig"
+    GNUPGHOME="${BATS_TEST_TMPDIR}/dated-other" gpg --batch --quiet --armor --detach-sign -o "${signatures}" "${release}"
+    cat "${signatures}" >>"${release}.gpg"
+    SIGNING_KEY="$(dated_keys sub other)"
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Published repository not verified"* ]]
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
+}

@@ -223,6 +223,7 @@ and cannot be exceeded otherwise, the epoch is raised. As pool file names do not
 published keyring in another epoch is skipped.
 If the keys are unchanged, the published version is kept: if only package metadata differs (`maintainer`, `homepage`, `section`,
 `priority` or the nfpm version), the published keyring package stays with a notice, those changes are published with the next key update.
+A published version in epoch 0 (e.g. `0:YYYY-MM-DD`) is never kept, it is replaced by a version in epoch 1.
 
 ```yaml
 ...

@@ -1378,6 +1378,20 @@ published_keyring_version() {
     [[ "${version}" == 3:* ]]
     [[ "${version#3:}" != "${built_version#1:}" ]]
     dpkg --compare-versions "${version}" gt "2:9999"
+    # the notice shows the version actually built
+    [[ "${output}" == *"::notice title=Keyring epoch raised::"*", using ${version}."* ]]
+}
+
+@test "a published epoch 0 keyring with the computed version gets a new epoch 1 version and pool file" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    run_signed first
+    built="$(find "${TMPDIR}" -path '*/keyring/testrepo-keyring_*.deb' | head -n1)"
+    built_version="$(dpkg-deb -f "${built}" Version)"
+    published_keyring_version metadata "0:${built_version#1:}"
+    run_signed second
+    version="$(dpkg-deb -f "${keyring_deb}" Version)"
+    [[ "${version}" == 1:* && "${version#1:}" != "${built_version#1:}" ]]
+    dpkg --compare-versions "${version}" gt "${built_version#1:}"
 }
 
 @test "treats a published keyring version with an impossible date as another format" {

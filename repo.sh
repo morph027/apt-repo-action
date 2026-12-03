@@ -497,23 +497,26 @@ if [[ -n "${signing_enabled}" ]]; then
             if [[ "${published_deb_epoch}" -gt "${keyring_deb_epoch}" ]]; then
                 keyring_deb_epoch="${published_deb_epoch}"
             fi
+            keyring_notice=""
             if ! dpkg --compare-versions "${keyring_deb_epoch}:${keyring_version}" gt "${published_version}"; then
                 if [[ -n "${published_parsed}" ]]; then
                     keyring_epoch="$((published_time + 1))"
-                    bumped_version="${keyring_deb_epoch}:$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
-                    echo "::notice title=Keyring version bumped::The keys changed, but ${keyring_deb_epoch}:${keyring_version} would not be higher than the published ${published_version}, using ${bumped_version}."
+                    keyring_notice="Keyring version bumped::The keys changed, but ${keyring_deb_epoch}:${keyring_version} would not be higher than the published ${published_version}"
+                    keyring_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
                 else
+                    keyring_notice="Keyring epoch raised::The published ${published_version} has another version format and is not lower than ${keyring_deb_epoch}:${keyring_version}"
                     keyring_deb_epoch="$((published_deb_epoch + 1))"
-                    bumped_version="${keyring_deb_epoch}:${keyring_version}"
-                    echo "::notice title=Keyring epoch raised::The published ${published_version} has another version format and is not lower than ${published_deb_epoch}:${keyring_version}, using ${bumped_version}."
                 fi
-                keyring_version="${bumped_version#*:}"
             fi
             # pool file names do not contain the epoch: a version used in another epoch would collide
             while keyring_version_taken "${keyring_version}"; do
                 keyring_epoch="$((keyring_epoch + 1))"
                 keyring_version="$(date -u -d "@${keyring_epoch}" +%Y-%m-%d.%H%M%S)"
             done
+            # after the collision check, so the notice shows the version actually built
+            if [[ -n "${keyring_notice}" ]]; then
+                echo "::notice title=${keyring_notice}, using ${keyring_deb_epoch}:${keyring_version}."
+            fi
         fi
     elif [[ -n "$(find_packages "${import_dir}")" ]]; then
         # packages were imported, but not the keyring (e.g. filtered by import-from-repo-regex): a removed key could

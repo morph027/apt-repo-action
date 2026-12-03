@@ -83,7 +83,8 @@ inputs:
   published-url:
     description: >-
       URL of the currently published repository, e.g. the base_url output of actions/configure-pages.
-      Its package index (for signed repositories only if signed by a key of signing-key) is used to keep
+      Its package index (for signed repositories only with a good signature of a currently valid signing key
+      or subkey of signing-key) is used to keep
       published packages and the keyring version consistent. If unset, the first URL of import-from-repo-url is used.
   maintainer:
     description: >-
