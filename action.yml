@@ -39,17 +39,19 @@ inputs:
       Architectures. If unset, defaults to amd64.
   section:
     description: >-
-      Section (Optional)
+      Section for packages without one (e.g. source packages). Never overrides a package's own section
+      or a Section entry of the override file. Also used for the keyring package, defaults to misc there.
   priority:
     description: >-
-      Priority (Optional)
+      Priority for packages without one (e.g. source packages). Never overrides a package's own priority
+      or a Priority entry of the override file. Also used for the keyring package, defaults to optional there.
   limit:
     description: >-
       How many package versions to keep.
       If unset, defaults to 0 (unlimited).
   signing-key:
     description: >-
-      Private gpg key for signing.
+      Private gpg key(s) for signing, all keys sign the repository (allows key rotation).
       Required unless allow-unsigned is true.
       Please use Secrets!
   signing-key-passphrase:
@@ -68,10 +70,22 @@ inputs:
       Workaround for immutable GH actions cache.
   import-from-repo-regex:
     description: >-
-      Regex to apply to imported packages, e.g. filter for `^.*arm64.*\.deb`.
+      find -regex pattern applied to imported packages, e.g. `^.*_\(arm64\|all\)\.deb`
+      (keep the keyring package, an _all.deb, for signed repositories).
   import-from-repo-failure-allow:
     description: >-
       Do not fail on import errors (e.g. first run).
+  fail-on-changed-package:
+    description: >-
+      Fail if a package differs from the published one with the same name, version and architecture
+      (e.g. rebuilt without bumping the version). Otherwise the published one is kept with a warning.
+    default: 'false'
+  published-url:
+    description: >-
+      URL of the currently published repository, e.g. the base_url output of actions/configure-pages.
+      Its package index (for signed repositories only with a good signature of a currently valid signing key
+      or subkey of signing-key) is used to keep
+      published packages and the keyring version consistent. If unset, the first URL of import-from-repo-url is used.
   maintainer:
     description: >-
       Package maintainer for keyring package (signed repositories only).
@@ -92,6 +106,18 @@ outputs:
     description: >-
       Keyring name. Empty if the repository is unsigned.
     value: ${{ steps.create-apt-repo.outputs.keyring }}
+  repo-name:
+    description: >-
+      Repository name.
+    value: ${{ steps.create-apt-repo.outputs.repo-name }}
+  codename:
+    description: >-
+      Codename the packages were added to (codename input or repo-name).
+    value: ${{ steps.create-apt-repo.outputs.codename }}
+  components:
+    description: >-
+      Space separated components (components input or main).
+    value: ${{ steps.create-apt-repo.outputs.components }}
 runs:
   using: composite
   steps:
@@ -114,8 +140,9 @@ runs:
       uses: robinraju/release-downloader@v1.13
       with:
         repository: goreleaser/nfpm
+        # same version as in mise.toml (tests), keeps keyring packages reproducible
+        tag: v2.49.0
         fileName: '*Linux_x86_64.tar.gz'
-        latest: true
         extract: true
         out-file-path: "/tmp/"
     - name: Import from APT repo
@@ -132,6 +159,8 @@ runs:
       shell: bash
       env:
         REPO_NAME: ${{ inputs.repo-name }}
+        # packages imported by the previous step (empty dir if import is disabled)
+        IMPORT_DIR: ${{ steps.import-from-apt-repo.outputs.dir }}
         SCAN_DIR: ${{ inputs.scan-dir }}
         KEYRING_NAME: ${{ inputs.keyring-name }}
         ORIGIN: ${{ inputs.origin }}
@@ -140,6 +169,8 @@ runs:
         CODENAME: ${{ inputs.codename }}
         COMPONENTS: ${{ inputs.components }}
         ARCHITECTURES: ${{ inputs.architectures }}
+        SECTION: ${{ inputs.section }}
+        PRIORITY: ${{ inputs.priority }}
         LIMIT: ${{ inputs.limit }}
         SIGNING_KEY: ${{ inputs.signing-key }}
         SIGNING_KEY_PASSPHRASE: ${{ inputs.signing-key-passphrase }}
@@ -147,3 +178,6 @@ runs:
         MAINTAINER: ${{ inputs.maintainer }}
         HOMEPAGE: ${{ inputs.homepage }}
         OVERRIDE: ${{ inputs.override }}
+        FAIL_ON_CHANGED_PACKAGE: ${{ inputs.fail-on-changed-package }}
+        PUBLISHED_URL: ${{ inputs.published-url }}
+        IMPORT_FROM_REPO: ${{ inputs.import-from-repo-url }}

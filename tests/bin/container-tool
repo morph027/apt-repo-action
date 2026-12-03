@@ -1,0 +1,83 @@
+#!/bin/bash
+# Runs reprepro, apt-mirror or apt-get from registry.gitlab.com/packaging/utils in rootless podman.
+# Used by the tests when the tool is not installed on the host (e.g. non-Debian distros):
+# symlink it as the tool name, the tool to run is taken from the name it was called with.
+#
+# - absolute paths in the arguments and ${PWD} are mounted at the same location
+# - apt-mirror: base_path from the mirror list is mounted too
+# - apt-mirror, apt-get: host network to reach local test servers
+# - GNUPGHOME is mounted as overlay (container writes are discarded) and the host gpg-agent socket
+#   is bound into it, so signing uses the host agent including preset passphrases
+
+set -euo pipefail
+
+tool="${0##*/}"
+# pinned (multi-arch index digest) for reproducible tests, update with:
+# skopeo inspect --format '{{.Digest}}' docker://registry.gitlab.com/packaging/utils:latest
+image="${CONTAINER_TOOL_IMAGE:-registry.gitlab.com/packaging/utils@sha256:371bf4db215e9aef18624a8613b2730fdf446112e2f0daef2ad2cd2617880958}"
+
+args=(
+    run --rm --pull=missing
+    --userns=keep-id
+    --security-opt label=disable
+    --workdir "${PWD}"
+)
+
+mounts=("${PWD}")
+for arg in "$@"; do
+    # plain paths and option values like Dir::State=/path
+    path="${arg#*=}"
+    if [[ "${path}" == /* && -e "${path}" && "${path}" != /dev/* ]]; then
+        mounts+=("${path}")
+    fi
+done
+
+case "${tool}" in
+apt-get)
+    args+=(--network=host)
+    ;;
+apt-mirror)
+    args+=(--network=host)
+    for arg in "$@"; do
+        if [[ -f "${arg}" ]]; then
+            while read -r _ key value; do
+                if [[ "${key}" == "base_path" ]]; then
+                    mkdir -p "${value}"
+                    mounts+=("${value}")
+                fi
+            done < <(grep -E '^[[:space:]]*set[[:space:]]+base_path[[:space:]]' "${arg}")
+        fi
+    done
+    ;;
+reprepro)
+    args+=(--network=none)
+    gnupg_home="${GNUPGHOME:-${HOME}/.gnupg}"
+    if [[ -d "${gnupg_home}" ]]; then
+        gpgconf --launch gpg-agent
+        args+=(
+            --env "GNUPGHOME=${gnupg_home}"
+            --volume "${gnupg_home}:${gnupg_home}:O"
+            --volume "$(gpgconf --list-dirs agent-socket):${gnupg_home}/S.gpg-agent"
+        )
+    fi
+    ;;
+*)
+    echo "container-tool: unsupported tool ${tool}" >&2
+    exit 1
+    ;;
+esac
+
+# skip mounts below another mount, podman rejects duplicate destinations
+mapfile -t mounts < <(printf '%s\n' "${mounts[@]}" | sort -u)
+mounted=()
+for mount in "${mounts[@]}"; do
+    for parent in "${mounted[@]}"; do
+        if [[ "${mount}/" == "${parent}/"* ]]; then
+            continue 2
+        fi
+    done
+    args+=(--volume "${mount}:${mount}")
+    mounted+=("${mount}")
+done
+
+exec podman "${args[@]}" "${image}" "${tool}" "$@"
