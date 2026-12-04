@@ -1,4 +1,4 @@
-"""reprepro config handling: edge cases the bats suite (tests/repo.bats) does not reach."""
+"""reprepro config handling: edge cases the integration tests do not reach."""
 
 from __future__ import annotations
 

@@ -1,12 +1,14 @@
-"""action.yml <-> Python code <-> README contract.
+"""action.yml <-> Python code <-> README <-> mise.toml contract.
 
 Every env var of the import/repo steps is read, the dir output of the import step feeds IMPORT_DIR of the repo step,
-and README, action.yml and the outputs written by repo.py agree.
+README, action.yml and the outputs written by repo.py agree, every input is used, declared and documented with its
+default, and the action installs the nfpm version of mise.toml (the tests use it).
 """
 
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -38,7 +40,7 @@ def written_outputs(module: str) -> set[str]:
 
 
 def readme_table_names(section: str) -> list[str]:
-    """Names of a markdown table section (like table_names of tests/action.bats)."""
+    """Names of a markdown table section."""
     match = re.search(rf"^## {re.escape(section)}.*?(?=^## |\Z)", README, re.MULTILINE | re.DOTALL)
     assert match, f"README has no {section} section"
     return sorted(re.findall(r"^\| `([a-z0-9-]*)`", match.group(0), re.MULTILINE))
@@ -92,3 +94,50 @@ def test_readme_documents_exactly_the_outputs_which_repo_writes() -> None:
     for name in outputs:
         assert ACTION["outputs"][name]["value"] == f"${{{{ steps.{repo_step['id']}.outputs.{name} }}}}"
     assert sorted(written_outputs("repo.py")) == outputs
+
+
+def yaml_scalar(value: object) -> str:
+    """A YAML scalar as written in the README (booleans lowercase)."""
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def test_every_input_is_used() -> None:
+    inputs = sorted(ACTION["inputs"])
+    assert inputs
+    values = [
+        yaml_scalar(value)
+        for s in ACTION["runs"]["steps"]
+        for mapping in (s.get("with") or {}, s.get("env") or {})
+        for value in mapping.values()
+    ]
+    unused = [name for name in inputs if not any(f"inputs.{name} }}}}" in value for value in values)]
+    assert unused == [], "inputs not used"
+
+
+def test_every_referenced_input_is_declared() -> None:
+    refs = set(re.findall(r"inputs\.([a-z0-9-]*)", (ROOT / "action.yml").read_text(encoding="utf-8")))
+    assert refs - set(ACTION["inputs"]) == set(), "inputs referenced but not declared"
+
+
+def test_readme_documents_exactly_the_inputs() -> None:
+    assert sorted(ACTION["inputs"]) == readme_table_names("Inputs")
+
+
+def test_action_installs_the_nfpm_version_the_tests_use() -> None:
+    mise_version = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]["nfpm"]
+    assert mise_version
+    tags = [
+        s["with"]["tag"]
+        for s in ACTION["runs"]["steps"]
+        if (s.get("with") or {}).get("repository") == "goreleaser/nfpm"
+    ]
+    assert tags == [f"v{mise_version}"]
+
+
+def test_readme_default_values_match_action_yml_defaults() -> None:
+    defaults = {name: spec["default"] for name, spec in ACTION["inputs"].items() if spec.get("default") is not None}
+    assert defaults
+    for name, default in defaults.items():
+        assert f"| `{name}` | `false` | `{yaml_scalar(default)}` |" in README, (
+            f"README default of {name} does not match {default}"
+        )

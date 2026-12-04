@@ -148,22 +148,32 @@ Python >= 3.12 (`.python-version`), the only runtime dependency is `python-debia
 not built or installed (`tool.uv.package = false`), it runs from `src` (`PYTHONPATH`). The import downloads with Python itself,
 apt-mirror is not needed.
 
-All tools (bats, nfpm, uv, yamllint, jactionlint, yq) are pinned in `mise.toml`, the Python dependencies in `uv.lock`.
+All tools (nfpm, uv, yamllint, jactionlint) are pinned in `mise.toml`, the Python dependencies (incl. the dev tools
+pytest, pytest-xdist, PyYAML and ruff) in `uv.lock`.
 
 ```bash
 mise install
 uv sync --frozen
-# needs gnupg, dpkg-deb, python3, curl
-mise run test   # bats suite (tests/*.bats) and pytest unit tests (tests/unit)
+mise run test   # uv run --frozen pytest -q -rs: unit and integration tests
 mise run lint   # ruff check and ruff format --check
 ```
 
-The [bats-core](https://github.com/bats-core/bats-core) suite in `tests/` runs `bin/repo.sh` and `bin/import.sh` end to end
-(`tests/test_helper.bash` holds the shared helpers, `tests/action.bats` lints and checks `action.yml`, README and
-`mise.toml`), the pytest unit tests in `tests/unit` cover edge cases and the `action.yml` <-> code contract. `reprepro` and
-`apt-get` missing on the host are taken from `tests/bin/container-tool`, which runs them from
-`registry.gitlab.com/packaging/utils` in rootless podman (signing uses the host gpg-agent). Tests whose system dependencies
-are missing are skipped. [pre-commit](https://pre-commit.com/) runs shellcheck, shfmt, ruff and `mise test`.
+The tests are pytest only:
+
+- `tests/unit`: edge cases of the Python code and the `action.yml` <-> code <-> README <-> `mise.toml` contract, no
+  system dependencies (`uv run --frozen pytest tests/unit`).
+- `tests/integration`: `bin/repo.sh` and `bin/import.sh` end to end with real gpg, reprepro and apt-get, plus yamllint
+  and jactionlint. Marked `integration` automatically (`pytest -m "not integration"` skips them), fixtures and helpers
+  are documented in its `conftest.py`.
+
+The tests run in parallel (pytest-xdist `-n auto` in `pyproject.toml`), use `-n0` for debugging (`pdb`, `-s`), e.g.
+`uv run --frozen pytest -n0 -s tests/integration/test_import.py -k published_url`.
+
+System dependencies of the integration tests: `gpg`, `gpg-agent`, `gpgv`, `dpkg-deb` and `reprepro` (plus `apt-get`
+for the apt client tests, `nfpm` comes from mise). `reprepro` and `apt-get` missing on the host are taken from `tests/bin/container-tool`,
+which runs them from `registry.gitlab.com/packaging/utils` in rootless podman (signing uses the host gpg-agent). Tests
+whose tools are missing are skipped (`-rs` lists them); with `CI` set (GitHub Actions does that) they fail instead.
+[pre-commit](https://pre-commit.com/) runs shellcheck, shfmt, ruff and `mise test`.
 
 ## Usage Example
 

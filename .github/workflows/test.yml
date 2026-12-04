@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  bats:
+  test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -28,10 +28,10 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/reprepro-multiple-versions.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dpkg-dev gpg-agent gpgv reprepro
-      - name: Install bats, nfpm, uv and linters
+      - name: Install nfpm, uv and linters
         uses: jdx/mise-action@v5
       - name: Lint
         run: mise run lint
-      - name: Run tests (bats, pytest)
-        # dpkg-deb and nfpm (mise) on PATH: the pytest package build tests are not skipped
+      - name: Run tests (pytest)
+        # CI=true (set by GitHub): a missing tool fails the tests instead of skipping them
         run: mise run test

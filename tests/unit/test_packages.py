@@ -1,4 +1,4 @@
-"""Origin of a kept package in the "Package not replaced" message: paths the bats suite does not reach."""
+"""Origin of a kept package in the "Package not replaced" message: paths the integration tests do not reach."""
 
 from __future__ import annotations
 

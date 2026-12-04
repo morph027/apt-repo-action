@@ -1,4 +1,4 @@
-"""published-url: URL derivation, index entries and warnings the bats suite does not reach."""
+"""published-url: URL derivation, index entries and warnings the integration tests do not reach."""
 
 from __future__ import annotations
 

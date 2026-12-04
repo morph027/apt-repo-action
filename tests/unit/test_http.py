@@ -1,4 +1,4 @@
-"""HTTP edge cases the bats suite does not reach: redirect policy, retries."""
+"""HTTP edge cases the integration tests do not reach: redirect policy, retries."""
 
 from __future__ import annotations
 

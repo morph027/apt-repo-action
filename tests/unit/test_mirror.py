@@ -1,5 +1,5 @@
 """Import downloader: mirror.list parsing, the index path guard, verification of downloads and filtering (Python
-regex on the pool path) before downloading (the bats suite covers the import of a real repository)."""
+regex on the pool path) before downloading (the integration tests cover the import of a real repository)."""
 
 from __future__ import annotations
 
@@ -310,7 +310,7 @@ def test_import_warns_about_find_style_regex(
 
 
 def test_main_uses_a_fresh_work_dir_and_removes_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # replaces the bats test "uses a fresh apt-mirror base path for every run and removes it afterwards"
+    # replaces the former end-to-end test "uses a fresh apt-mirror base path for every run and removes it afterwards"
     work_dirs: list[Path] = []
     monkeypatch.setattr(mirror, "_import", lambda import_dir, work_dir: work_dirs.append(work_dir))
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))

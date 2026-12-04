@@ -1,17 +1,12 @@
 [tools]
-bats = "1.14.0"
 jactionlint = "2.7.0"
 nfpm = "2.49.0"
 uv = "0.13.9"
 yamllint = "1.38.0"
-yq = "4.53.2"
 
 [tasks.test]
-description = "Run the bats suite (reprepro and apt-get fall back to rootless podman) and the pytest unit tests"
-run = [
-    "bats --print-output-on-failure tests",
-    "uv run --frozen pytest -q",
-]
+description = "Run the pytest suite: unit and integration tests (reprepro and apt-get fall back to rootless podman)"
+run = "uv run --frozen pytest -q -rs"
 
 [tasks.lint]
 description = "Lint and check the formatting of the Python code"

@@ -1,4 +1,4 @@
-"""Removal of db entries without pool file (tests/repo.bats covers the plain case)."""
+"""Removal of db entries without pool file (the integration tests cover the plain case)."""
 
 from __future__ import annotations
 

@@ -18,13 +18,19 @@ package = false
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    "pytest-xdist==3.8.0",
     "pyyaml==6.0.4",
     "ruff==0.17.6",
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests/unit"]
+testpaths = ["tests/unit", "tests/integration"]
 pythonpath = ["src"]
+# -n auto (pytest-xdist): tests are isolated (own tmp dirs, GNUPGHOME, free ports), -n0 to debug (pdb, -s)
+addopts = ["--strict-markers", "-n", "auto"]
+markers = [
+    "integration: end-to-end tests running bin/*.sh, gpg, reprepro, apt-get (tests/integration, set automatically)",
+]
 
 [tool.ruff]
 line-length = 120

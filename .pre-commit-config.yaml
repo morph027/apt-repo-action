@@ -1,6 +1,6 @@
 ---
 ci:
-  # needs mise, bats, uv and podman, runs locally only
+  # needs mise, uv, gpg, reprepro (or podman), runs locally only
   skip:
     - mise-test
 repos:
@@ -35,12 +35,12 @@ repos:
   - repo: local
     hooks:
       - id: mise-test
-        name: mise test (bats, pytest)
+        name: mise test (pytest)
         entry: mise test
         language: system
         pass_filenames: false
         files: |
           (?x)^(
-            .*\.(sh|bash|bats|py|ya?ml)|bin/.*|tests/bin/.*|
+            .*\.(sh|py|ya?ml)|bin/.*|tests/bin/.*|
             \.python-version|pyproject\.toml|uv\.lock|mise\.toml|README\.md
           )$

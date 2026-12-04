@@ -1,4 +1,4 @@
-"""Keyring version decision and package config edge cases the bats suite does not reach."""
+"""Keyring version decision and package config edge cases the integration tests do not reach."""
 
 from __future__ import annotations
 

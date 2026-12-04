@@ -1,4 +1,4 @@
-"""gpg colon listing decisions the bats suite does not reach."""
+"""gpg colon listing decisions the integration tests do not reach."""
 
 from __future__ import annotations
 
