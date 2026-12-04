@@ -27,8 +27,11 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/reprepro-multiple-versions.gpg] https://packaging.gitlab.io/reprepro-multiple-versions/${codename} ${codename} main" \
             | sudo tee /etc/apt/sources.list.d/reprepro-multiple-versions.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends apt-mirror dpkg-dev gettext-base gpg-agent gpgv reprepro
-      - name: Install bats and nfpm
+          sudo apt-get install -y --no-install-recommends dpkg-dev gpg-agent gpgv reprepro
+      - name: Install bats, nfpm, uv and linters
         uses: jdx/mise-action@v5
-      - name: Run tests
+      - name: Lint
+        run: mise run lint
+      - name: Run tests (bats, pytest)
+        # dpkg-deb and nfpm (mise) on PATH: the pytest package build tests are not skipped
         run: mise run test

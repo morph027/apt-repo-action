@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Tests for import.sh and the import -> rebuild round trip.
+# Tests for bin/import.sh and the import -> rebuild round trip.
 # every @test runs in its own subshell, exports are meant to be test-local
 # shellcheck disable=SC2030,SC2031
 
@@ -18,7 +18,6 @@ setup() {
     load test_helper
     common_setup
     export IMPORT_FROM_REPO="" IMPORT_FROM_REPO_REGEX="" IMPORT_FROM_REPO_FAILURE_ALLOW=""
-    export APT_MIRROR_BASE_PATH="${BATS_TEST_TMPDIR}/apt-mirror"
 }
 
 teardown() {
@@ -26,7 +25,7 @@ teardown() {
     common_teardown
 }
 
-# build a repo with repo.sh in its own dirs and serve it, sets SOURCE_REPO and HTTP_PORT
+# build a repo with bin/repo.sh in its own dirs and serve it, sets SOURCE_REPO and HTTP_PORT
 serve_source_repo() {
     local scan="${BATS_TEST_TMPDIR}/source-scan"
     mkdir -p "${scan}"
@@ -36,20 +35,13 @@ serve_source_repo() {
         make_deb hello 1.0 amd64 "${scan}"
         make_deb hello 1.0 arm64 "${scan}"
         make_deb noarch 1.0 all "${scan}"
-        "${ROOT}/repo.sh" >"${BATS_TEST_TMPDIR}/source-repo.log" 2>&1
+        "${ROOT}/bin/repo.sh" >"${BATS_TEST_TMPDIR}/source-repo.log" 2>&1
     ) || {
         cat "${BATS_TEST_TMPDIR}/source-repo.log"
         return 1
     }
     SOURCE_REPO="$(grep '^dir=' "${BATS_TEST_TMPDIR}/source-output" | cut -d= -f2-)"
     serve_dir "${SOURCE_REPO}"
-    # apt-mirror strips the port from URLs while wget stores files below "host:port/",
-    # link both locations (real repos like GitHub Pages use default ports and are not affected)
-    local dir
-    for dir in skel mirror; do
-        mkdir -p "${APT_MIRROR_BASE_PATH}/${dir}/127.0.0.1"
-        ln -s 127.0.0.1 "${APT_MIRROR_BASE_PATH}/${dir}/127.0.0.1:${HTTP_PORT}"
-    done
 }
 
 @test "skips import without import-from-repo-url" {
@@ -58,7 +50,6 @@ serve_source_repo() {
 }
 
 @test "imports packages from an existing repo into the import dir" {
-    require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
@@ -71,7 +62,6 @@ serve_source_repo() {
 }
 
 @test "imports multiple architectures" {
-    require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main
@@ -82,7 +72,6 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
 }
 
 @test "filters imported packages with import-from-repo-regex" {
-    require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main" IMPORT_FROM_REPO_REGEX='^.*/hello_.*\.deb'
@@ -92,14 +81,14 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
 }
 
 @test "fails on an unreachable repo" {
-    require apt-mirror python3
+    require python3
     port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${port}/ testrepo main"
     run_import -1
 }
 
 @test "ignores an unreachable repo with import-from-repo-failure-allow" {
-    require apt-mirror python3
+    require python3
     port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${port}/ testrepo main" IMPORT_FROM_REPO_FAILURE_ALLOW="true"
     run_import -0
@@ -117,34 +106,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     [[ -d "${IMPORT_DIR}" && -z "$(ls -A "${IMPORT_DIR}")" ]]
 }
 
-@test "uses a fresh apt-mirror base path for every run and removes it afterwards" {
-    require apt-mirror python3
-    unset APT_MIRROR_BASE_PATH
-    port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${port}/ testrepo main" IMPORT_FROM_REPO_FAILURE_ALLOW="true"
-    local paths=()
-    for _ in 1 2; do
-        run_import -0
-        paths+=("$(sed -n 's/^Mirroring into //p' <<<"${output}")")
-    done
-    [[ "${paths[0]}" == "${TMPDIR}/apt-repo-action-mirror."*/apt-mirror ]]
-    [[ "${paths[0]}" != "${paths[1]}" ]]
-    # only the (empty) import dirs are left
-    [[ -z "$(find "${TMPDIR}" -maxdepth 1 -name 'apt-repo-action-mirror.*')" ]]
-}
-
-@test "keeps a given apt-mirror base path" {
-    require apt-mirror
-    export ALLOW_UNSIGNED="true"
-    serve_source_repo
-    export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    run_import -0
-    [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
-    [[ -n "$(find "${APT_MIRROR_BASE_PATH}/mirror" -name 'hello_1.0_amd64.deb')" ]]
-}
-
 @test "publishes a new keyring version after a key update, the old one stays installable" {
-    require apt-mirror
     # 2020-01-01 00:00:00 and 2021-06-01 12:00:00 UTC
     dated_gpg key 1577836800 --quick-gen-key "Dated <dated@example.invalid>" ed25519 sign 20y
     export SIGNING_KEY
@@ -156,7 +118,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run_import -0
     dated_gpg key 1622548800 --quick-set-expire "$(dated_key key fingerprint)" 0
     SIGNING_KEY="$(dated_key key export-secret-keys)"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Package not replaced"* && "${output}" != *"Keyring package kept"* ]]
     dir="$(repo_dir)"
     packages="${dir}/dists/testrepo/main/binary-amd64/Packages"
@@ -168,7 +130,6 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
 }
 
 @test "rebuilds a signed repo from an imported one and adds new packages" {
-    require apt-mirror
     export SIGNING_KEY
     SIGNING_KEY="$(cat "${BATS_FILE_TMPDIR}/plain.asc")"
     serve_source_repo
@@ -181,7 +142,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     [[ -f "${imported_keyring}" ]]
 
     make_deb hello 2.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Package not replaced"* ]]
     dir="$(repo_dir)"
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
@@ -200,7 +161,6 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
 }
 
 @test "keeps the published package over a rebuild with the same name, version and architecture" {
-    require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
@@ -213,7 +173,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     rebuilt_sha="$(sha256sum "${SCAN_DIR}/0/hello_1.0_amd64.deb" | cut -d' ' -f1)"
     run ! cmp -s "${IMPORT_DIR}/hello_1.0_amd64.deb" "${SCAN_DIR}/0/hello_1.0_amd64.deb"
 
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): 0/hello_1.0_amd64.deb in scan-dir differs from the published copy (imported), which is kept."* ]]
     cmp "${IMPORT_DIR}/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
     # the rebuild in scan-dir is left alone
@@ -222,14 +182,13 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     # fail-on-changed-package: same situation fails, nothing is published
     export FAIL_ON_CHANGED_PACKAGE="true"
     : >"${GITHUB_OUTPUT}"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Package not replaced::hello 1.0 (amd64): 0/hello_1.0_amd64.deb in scan-dir differs from the published copy (imported), which is kept."* ]]
     [[ "${output}" == *"::error title=Changed packages::1 package(s) differ"* ]]
     [[ -z "$(repo_dir)" ]]
 }
 
 @test "rebuilds an unsigned repo from an imported signed one without its keyring" {
-    require apt-mirror
     export SIGNING_KEY
     SIGNING_KEY="$(cat "${BATS_FILE_TMPDIR}/plain.asc")"
     serve_source_repo
@@ -239,7 +198,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run_import -0
 
     export SIGNING_KEY="" ALLOW_UNSIGNED="true"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     packages="${dir}/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello 1.0
@@ -248,7 +207,6 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
 }
 
 @test "works with spaces in the temp dir and a scan-dir different from the working directory" {
-    require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
@@ -260,14 +218,13 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     [[ -z "$(ls -A "${BATS_TEST_TMPDIR}/cwd")" ]]
 
     make_deb new 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello 1.0
     assert_package "${packages}" new 1.0
 }
 
 @test "fails with a missing scan-dir even if packages were imported" {
-    require apt-mirror
     export ALLOW_UNSIGNED="true"
     serve_source_repo
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
@@ -275,12 +232,11 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     run_import -0
     [[ -f "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
     [[ ! -e "${SCAN_DIR}" ]]
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Missing scan-dir::"* ]]
 }
 
 @test "publishes a higher keyring version after removing a key, also via import" {
-    require apt-mirror
     # key 1 from 2020-01-01, key 2 from 2021-01-01 (UTC)
     dated_gpg one 1577836800 --quick-gen-key "One <one@example.invalid>" ed25519 sign 20y
     dated_gpg two 1609459200 --quick-gen-key "Two <two@example.invalid>" ed25519 sign 20y
@@ -295,7 +251,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     [[ "$(dpkg-deb -f "${published}" Version)" == "1:2021-01-01.000000" ]]
 
     SIGNING_KEY="$(dated_keys two)"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" testrepo-keyring "1:2021-01-01.000000"
@@ -306,7 +262,6 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
 }
 
 @test "the import-from-repo-regex example of the README keeps arm64 and the keyring package" {
-    require apt-mirror
     regex="$(sed -n "s/^ *import-from-repo-regex: '\(.*\)'$/\1/p" "${ROOT}/README.md")"
     [[ -n "${regex}" ]]
     # action.yml shows the same example
@@ -323,7 +278,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main" IMPORT_FROM_REPO_REGEX="
     [[ -n "$(find "${IMPORT_DIR}" -name 'testrepo-keyring_*_all.deb')" ]]
     [[ ! -e "${IMPORT_DIR}/hello_1.0_amd64.deb" ]]
     export ARCHITECTURES="amd64 arm64"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Published keyring package not imported"* ]]
 }
 
@@ -342,7 +297,7 @@ changed_rebuild() {
     changed_rebuild
     # without trailing slash, like the base_url of actions/configure-pages
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): hello_1.0_amd64.deb in scan-dir differs from the published copy (http://127.0.0.1:${HTTP_PORT}/), which is kept."* ]]
     cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
     # unchanged published packages are not downloaded
@@ -355,7 +310,7 @@ changed_rebuild() {
     # published: hello amd64 + arm64, noarch. Rebuilt: a changed hello amd64 only
     changed_rebuild
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Detected architectures: amd64"$'\n'* ]]
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
     dir="$(repo_dir)"
@@ -372,7 +327,7 @@ changed_rebuild() {
     serve_source_repo
     make_deb other 1.0 i386
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Detected architectures: i386"$'\n'* ]]
     dir="$(repo_dir)"
     grep -qx "Architectures: i386" "${dir}/dists/testrepo/Release"
@@ -388,7 +343,7 @@ changed_rebuild() {
     serve_source_repo
     changed_rebuild
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Changed packages::1 package(s) differ"* ]]
     [[ -z "$(repo_dir)" ]]
 }
@@ -398,7 +353,7 @@ changed_rebuild() {
     serve_source_repo
     cp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "${SCAN_DIR}/"
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Package not replaced"* && "${output}" != *"published packages are not checked"* ]]
     assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" hello 1.0
 }
@@ -410,7 +365,7 @@ changed_rebuild() {
     # no import run, the URL alone enables the check
     export IMPORT_FROM_REPO="deb-amd64 http://127.0.0.1:${HTTP_PORT}/ testrepo main
 deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): hello_1.0_amd64.deb in scan-dir differs from the published copy (http://127.0.0.1:${HTTP_PORT}/), which is kept."* ]]
     cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
 }
@@ -421,7 +376,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     serve_dir "${BATS_TEST_TMPDIR}/empty-site"
     make_deb hello 1.0 amd64
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::notice title=No published repository::"* ]]
     assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" hello 1.0
 }
@@ -432,7 +387,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     make_deb hello 1.0 amd64
     export PUBLISHED_URL="http://127.0.0.1:${port}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Published repository unavailable::"* ]]
 }
 
@@ -445,7 +400,7 @@ deb-arm64 http://127.0.0.1:${HTTP_PORT}/ testrepo main"
     serve_source_repo
     SIGNING_KEY="$(dated_keys two)"
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     # the new keyring is higher, the published one ships other keys and is not republished
@@ -474,7 +429,7 @@ fix_release() {
     serve_source_repo
     make_deb new 1.0 amd64
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Insecure published-url::"* ]]
 }
 
@@ -485,7 +440,7 @@ fix_release() {
     changed_rebuild
     export ALLOW_UNSIGNED="" SIGNING_KEY PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
     SIGNING_KEY="$(cat "${BATS_FILE_TMPDIR}/plain.asc")"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
     [[ "${output}" != *"Package not replaced"* ]]
 }
@@ -498,7 +453,7 @@ fix_release() {
     gpgconf --kill all
     SIGNING_KEY="$(cat "${BATS_FILE_TMPDIR}/plain.asc")"
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(grep -c '^Package: testrepo-keyring$' "${packages}")" -eq 1 ]]
@@ -511,7 +466,7 @@ fix_release() {
     changed_rebuild
     rm "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb"
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Published package unavailable::Could not download http://127.0.0.1:${HTTP_PORT}/pool/main/h/hello/hello_1.0_amd64.deb (HTTP 404)"* ]]
 }
 
@@ -521,7 +476,7 @@ fix_release() {
     changed_rebuild
     cp "${SCAN_DIR}/hello_1.0_amd64.deb" "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb"
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"does not match the SHA256 of the published index"* ]]
 }
 
@@ -531,7 +486,7 @@ fix_release() {
     changed_rebuild
     find "${SOURCE_REPO}/dists" -name Packages -delete
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
     [[ "${output}" != *"are not checked"* ]]
 }
@@ -543,7 +498,7 @@ fix_release() {
     # e.g. a stale CDN copy of the index
     find "${SOURCE_REPO}/dists" -name 'Packages*' -path '*binary-amd64*' -exec sh -c 'echo stale >>"$1"' _ {} \;
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Published repository unavailable::Could not fetch http://127.0.0.1:${HTTP_PORT}/dists/testrepo/main/binary-amd64/Packages matching the published Release"* ]]
     [[ "${output}" != *"Package not replaced"* ]]
 }
@@ -563,7 +518,7 @@ fix_release() {
     echo changed >>"${BATS_TEST_TMPDIR}/build/noarch_1.0_all/usr/share/doc/noarch/README"
     dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/build/noarch_1.0_all" "${SCAN_DIR}/noarch_1.0_all.deb" >/dev/null
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     # the index was used, only the incomplete entry is ignored
     [[ "${output}" != *"are not checked"* && "${output}" != *"Package not replaced"* ]]
     cmp "${SCAN_DIR}/noarch_1.0_all.deb" "$(repo_dir)/pool/main/n/noarch/noarch_1.0_all.deb"
@@ -575,7 +530,7 @@ fix_release() {
     changed_rebuild
     serve_redirect "${HTTP_PORT}"
     export PUBLISHED_URL="http://127.0.0.1:${REDIRECT_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
     cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
 }
@@ -587,7 +542,7 @@ fix_release() {
     cp -R "$(find "${TMPDIR}" -mindepth 2 -maxdepth 2 -type d -name .repo | head -n1)" "${SCAN_DIR}/.repo"
     changed_rebuild
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): hello_1.0_amd64.deb in scan-dir differs from the published copy"* ]]
     cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "$(repo_dir)/pool/main/h/hello/hello_1.0_amd64.deb"
 }
@@ -606,7 +561,7 @@ subkey_signing_key() {
     gpgconf --kill all
     changed_rebuild
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Published repository not verified"* ]]
     # the signed, verified path keeps the published package
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
@@ -624,7 +579,7 @@ subkey_signing_key() {
     gpgconf --kill all
     SIGNING_KEY="$(dated_keys two)"
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Published repository not verified"* ]]
     [[ "${output}" == *"::notice title=Keyring version bumped::"* ]]
     assert_package "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" testrepo-keyring "1:2021-01-01.000002"
@@ -636,7 +591,7 @@ subkey_signing_key() {
     sed -i '/^Components:/d' "${SOURCE_REPO}/dists/testrepo/Release"
     make_deb new 1.0 amd64
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"lists no Components or Architectures, published packages are not checked"* ]]
 }
 
@@ -672,7 +627,7 @@ published_with_unusable_subkey() {
 @test "published-url does not accept an index signed by a revoked subkey" {
     published_with_unusable_subkey revoke
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
     [[ "${output}" != *"Package not replaced"* ]]
 }
@@ -680,7 +635,7 @@ published_with_unusable_subkey() {
 @test "published-url does not accept an index signed by an expired subkey" {
     published_with_unusable_subkey expire
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Published repository not verified::"* ]]
     [[ "${output}" != *"Package not replaced"* ]]
 }
@@ -694,7 +649,7 @@ published_with_unusable_subkey() {
     cat "${signatures}" >>"${release}.gpg"
     SIGNING_KEY="$(dated_keys sub other)"
     export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Published repository not verified"* ]]
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
 }

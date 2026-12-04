@@ -20,14 +20,14 @@ common_setup() {
     if command -v podman >/dev/null 2>&1; then
         local tool
         mkdir -p "${BATS_TEST_TMPDIR}/bin"
-        for tool in reprepro apt-mirror apt-get; do
+        for tool in reprepro apt-get; do
             if ! command -v "${tool}" >/dev/null 2>&1; then
                 ln -s "${ROOT}/tests/bin/container-tool" "${BATS_TEST_TMPDIR}/bin/${tool}"
             fi
         done
         PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
     fi
-    require reprepro gpg gpgconf dpkg-deb envsubst nfpm
+    require reprepro gpg gpgconf dpkg-deb nfpm
 
     # non-default GNUPGHOME gets its own agent socket, never touches the user's agent/keyring
     export GNUPGHOME="${BATS_TEST_TMPDIR}/gnupg"
@@ -35,7 +35,7 @@ common_setup() {
     # never pop up a pinentry, a missing passphrase has to fail
     echo "pinentry-program $(command -v false)" >"${GNUPGHOME}/gpg-agent.conf"
 
-    # mktemp -d in repo.sh honors TMPDIR, keeps repo output inside the test dir
+    # the action honors TMPDIR (temporary dirs), keeps repo output inside the test dir
     export TMPDIR="${BATS_TEST_TMPDIR}/tmp"
     mkdir -p "${TMPDIR}"
 
@@ -53,7 +53,7 @@ common_setup() {
 
     export SCAN_DIR="${BATS_TEST_TMPDIR}/scan"
     mkdir -p "${SCAN_DIR}"
-    # set by run_import (dir output of import.sh) like the action does, never inherited
+    # set by run_import (dir output of bin/import.sh) like the action does, never inherited
     unset IMPORT_DIR RUNNER_TEMP
     cd "${SCAN_DIR}" || return 1
 }
@@ -187,22 +187,22 @@ gh_output() {
     grep "^$1=" "${GITHUB_OUTPUT}" | tail -n1 | cut -d= -f2-
 }
 
-# run import.sh like the action: run_import [run options like -0]
-# its dir output is exported as IMPORT_DIR for the following repo.sh run
+# run bin/import.sh like the action: run_import [run options like -0]
+# its dir output is exported as IMPORT_DIR for the following bin/repo.sh run
 run_import() {
     local import_output="${BATS_TEST_TMPDIR}/import_output"
     : >"${import_output}"
-    run "$@" env GITHUB_OUTPUT="${import_output}" "${ROOT}/import.sh"
+    run "$@" env GITHUB_OUTPUT="${import_output}" "${ROOT}/bin/import.sh"
     IMPORT_DIR="$(grep '^dir=' "${import_output}" | cut -d= -f2-)"
     export IMPORT_DIR
 }
 
-# repo output dir of the last repo.sh run
+# repo output dir of the last bin/repo.sh run
 repo_dir() {
     gh_output dir
 }
 
-# use the reprepro state (.repo) of the last repo.sh run as scan-dir/.repo for the next run
+# use the reprepro state (.repo) of the last bin/repo.sh run as scan-dir/.repo for the next run
 reuse_state() {
     local state
     state="$(find "${TMPDIR}" -mindepth 2 -maxdepth 2 -type d -name .repo -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)"

@@ -75,11 +75,12 @@ inputs:
       Workaround for immutable GH actions cache.
   import-from-repo-regex:
     description: >-
-      find -regex pattern applied to imported packages, e.g. `^.*_\(arm64\|all\)\.deb`
+      Python regex searched in the pool path of imported files (e.g. pool/main/h/hello/hello_1.0_amd64.deb),
+      default `\.deb$`, e.g. `_(arm64|all)\.deb$`
       (keep the keyring package, an _all.deb, for signed repositories).
   import-from-repo-failure-allow:
     description: >-
-      Do not fail on import errors (e.g. first run).
+      Set to true to not fail on import errors (e.g. first run), they are warnings then.
   fail-on-changed-package:
     description: >-
       Fail if a package differs from the published one with the same name, version and architecture
@@ -140,7 +141,7 @@ runs:
     - name: Install reprepro
       uses: awalsh128/cache-apt-pkgs-action@v1.6.3
       with:
-        packages: apt-mirror apt-transport-https gettext-base reprepro
+        packages: reprepro
     - name: Install nfpm
       uses: robinraju/release-downloader@v1.13
       with:
@@ -150,9 +151,33 @@ runs:
         fileName: '*Linux_x86_64.tar.gz'
         extract: true
         out-file-path: "/tmp/"
+    - name: Install uv
+      # side effects for the rest of the caller's job (setup-uv always does this): uv (this version), the uv python
+      # dir and ~/.local/bin are added to PATH, UV_PYTHON_INSTALL_DIR and UV_CACHE_DIR (unless already set) are
+      # exported. bin/*.sh unset the UV_* variables that would change the project, interpreter or packages of the
+      # action (see bin/uv-env.sh).
+      uses: astral-sh/setup-uv@v10.4.2
+      with:
+        # same version as in mise.toml (tests)
+        version: 0.13.9
+        # the action's project (its .python-version goes into the cache key), not the caller's workspace
+        working-directory: ${{ github.action_path }}
+        # cache (enabled by default on GitHub-hosted runners, except for release/tag/pull_request_target/workflow_run
+        # events) keyed on the action's own lock file (absolute path, outside of the caller's workspace is
+        # supported), the caller's dependency files do not matter
+        cache-dependency-glob: ${{ github.action_path }}/uv.lock
+        # separate from a cache of the caller's own setup-uv step
+        cache-suffix: apt-repo-action
+        # the managed CPython downloaded where 3.12 is not on the runner (e.g. ubuntu-22.04)
+        cache-python: true
+        # nothing to save if the job fails before the action's first uv run
+        ignore-nothing-to-cache: true
+        # would stay registered for the caller's later steps
+        add-problem-matchers: false
     - name: Import from APT repo
       id: import-from-apt-repo
-      run: ${{ github.action_path }}/import.sh
+      # quoted: the action path may contain spaces
+      run: '"${GITHUB_ACTION_PATH}/bin/import.sh"'
       shell: bash
       env:
         IMPORT_FROM_REPO: ${{ inputs.import-from-repo-url }}
@@ -160,7 +185,7 @@ runs:
         IMPORT_FROM_REPO_FAILURE_ALLOW: ${{ inputs.import-from-repo-failure-allow }}
     - name: Create APT repo
       id: create-apt-repo
-      run: ${GITHUB_ACTION_PATH}/repo.sh
+      run: '"${GITHUB_ACTION_PATH}/bin/repo.sh"'
       shell: bash
       env:
         REPO_NAME: ${{ inputs.repo-name }}

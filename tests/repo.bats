@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Tests for repo.sh: repo creation, signing, config handling.
+# Tests for bin/repo.sh: repo creation, signing, config handling.
 # every @test runs in its own subshell, exports are meant to be test-local
 # shellcheck disable=SC2030,SC2031
 
@@ -34,27 +34,27 @@ teardown() {
 
 @test "fails without signing-key unless allow-unsigned is set" {
     make_deb hello 1.0 amd64
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Missing signing-key::signing-key is empty"* ]]
     [[ -z "$(repo_dir)" ]]
 }
 
 @test "fails with signing-key-passphrase but without signing-key" {
     export SIGNING_KEY_PASSPHRASE="foo" ALLOW_UNSIGNED="true"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"signing-key-passphrase is set but signing-key is empty"* ]]
 }
 
 @test "fails with an invalid signing-key" {
     export SIGNING_KEY="this is not a key"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Invalid signing-key::"* ]]
 }
 
 @test "fails without repo-name" {
     unset REPO_NAME
     export ALLOW_UNSIGNED="true"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"REPO_NAME"* ]]
 }
 
@@ -63,7 +63,7 @@ teardown() {
 @test "creates an unsigned repo with allow-unsigned" {
     export ALLOW_UNSIGNED="true"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Unsigned repository::"* ]]
 
     dir="$(repo_dir)"
@@ -82,14 +82,14 @@ teardown() {
 @test "allow-unsigned is case-insensitive" {
     export ALLOW_UNSIGNED="TRUE"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
 }
 
 @test "unsigned repo skips a keyring package found in scan-dir" {
     export ALLOW_UNSIGNED="true"
     make_deb hello 1.0 amd64
     make_deb testrepo-keyring 1.0 all
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Skipping keyring package testrepo-keyring_1.0_all.deb"* ]]
     dir="$(repo_dir)"
     assert_package "${dir}/dists/testrepo/main/binary-amd64/Packages" hello
@@ -101,7 +101,7 @@ teardown() {
 @test "creates a signed repo with an unprotected key" {
     export SIGNING_KEY="${PLAIN_KEY}"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
 
     dir="$(repo_dir)"
     [[ -f "${dir}/gpg.key" ]]
@@ -115,7 +115,7 @@ teardown() {
 @test "creates a signed repo with a passphrase-protected key" {
     export SIGNING_KEY="${PROTECTED_KEY}" SIGNING_KEY_PASSPHRASE="${PROTECTED_PASSPHRASE}"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
 
     dir="$(repo_dir)"
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
@@ -124,7 +124,7 @@ teardown() {
 
 @test "never passes the passphrase as command line argument" {
     export SIGNING_KEY="${PROTECTED_KEY}" SIGNING_KEY_PASSPHRASE="${PROTECTED_PASSPHRASE}"
-    # shim gpgconf, so repo.sh runs a logging gpg-preset-passphrase wrapper
+    # shim gpgconf, so bin/repo.sh runs a logging gpg-preset-passphrase wrapper
     local shim="${BATS_TEST_TMPDIR}/shim" real_gpgconf real_libexec
     real_gpgconf="$(command -v gpgconf)"
     real_libexec="$(gpgconf --list-dirs libexecdir)"
@@ -144,7 +144,7 @@ exec "${real_libexec}/gpg-preset-passphrase" "\$@"
 EOF
     chmod +x "${shim}/bin/gpgconf" "${shim}/libexec/gpg-preset-passphrase"
     make_deb hello 1.0 amd64
-    PATH="${shim}/bin:${PATH}" run -0 "${ROOT}/repo.sh"
+    PATH="${shim}/bin:${PATH}" run -0 "${ROOT}/bin/repo.sh"
 
     # the wrapper was used, the passphrase still worked, but never showed up in the arguments
     [[ -s "${shim}/args.log" ]]
@@ -156,7 +156,7 @@ EOF
 @test "fails with a passphrase-protected key but no passphrase" {
     export SIGNING_KEY="${PROTECTED_KEY}"
     make_deb hello 1.0 amd64
-    run ! "${ROOT}/repo.sh"
+    run ! "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Could not finish exporting 'testrepo'"* ]]
     [[ -z "$(repo_dir)" ]]
 }
@@ -164,14 +164,14 @@ EOF
 @test "fails with a passphrase-protected key and a wrong passphrase" {
     export SIGNING_KEY="${PROTECTED_KEY}" SIGNING_KEY_PASSPHRASE="wrong"
     make_deb hello 1.0 amd64
-    run ! "${ROOT}/repo.sh"
+    run ! "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Could not finish exporting 'testrepo'"* ]]
     [[ -z "$(repo_dir)" ]]
 }
 
 @test "keyring package contains the public key and verifies the repo" {
     export SIGNING_KEY="${PLAIN_KEY}"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
 
     dir="$(repo_dir)"
     deb="$(find "${dir}/pool" -name 'testrepo-keyring_*_all.deb')"
@@ -193,7 +193,7 @@ EOF
         export SCAN_DIR="${BATS_TEST_TMPDIR}/scan-${run}"
         mkdir -p "${SCAN_DIR}"
         cd "${SCAN_DIR}"
-        run -0 "${ROOT}/repo.sh"
+        run -0 "${ROOT}/bin/repo.sh"
         find "$(repo_dir)/pool" -name 'testrepo-keyring_*.deb' -exec sha256sum {} + | cut -d' ' -f1 >"${BATS_TEST_TMPDIR}/sha-${run}"
     done
     [[ -s "${BATS_TEST_TMPDIR}/sha-1" ]]
@@ -202,7 +202,7 @@ EOF
 
 @test "custom keyring-name, maintainer and homepage" {
     export SIGNING_KEY="${PLAIN_KEY}" KEYRING_NAME="custom" MAINTAINER="Jane <jane@example.invalid>" HOMEPAGE="https://example.invalid"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "$(gh_output keyring)" == "custom-keyring" ]]
     deb="$(find "$(repo_dir)/pool" -name 'custom-keyring_*_all.deb')"
     [[ "$(dpkg-deb -f "${deb}" Maintainer)" == "Jane <jane@example.invalid>" ]]
@@ -217,7 +217,7 @@ EOF
     make_deb hello 1.0 amd64
     make_deb hello 1.0 arm64
     make_deb noarch 2.0 all
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
 
     dir="$(repo_dir)"
     release="${dir}/dists/noble/Release"
@@ -240,7 +240,7 @@ EOF
     make_deb hello 1.0 amd64
     make_deb noarch 2.0 all
     make_dsc srcpkg 1.0
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Detected architectures: amd64 arm64 source"* ]]
     dir="$(repo_dir)"
     # reprepro lists no "source" in the Release Architectures, but exports the Sources index
@@ -256,14 +256,14 @@ EOF
     export ALLOW_UNSIGNED="true" IMPORT_DIR="${BATS_TEST_TMPDIR}/import"
     make_deb old 1.0 i386 "${IMPORT_DIR}"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -qx "Architectures: amd64 i386" "$(repo_dir)/dists/testrepo/Release"
 }
 
 @test "falls back to amd64 for arch-independent packages only" {
     export ALLOW_UNSIGNED="true"
     make_deb noarch 2.0 all
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -qx "Architectures: amd64" "$(repo_dir)/dists/testrepo/Release"
 }
 
@@ -272,7 +272,7 @@ EOF
     mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Added arm64 to Architectures"* ]]
     dir="$(repo_dir)"
     grep -qx "Architectures: amd64 arm64" "${dir}/dists/testrepo/Release"
@@ -284,7 +284,7 @@ EOF
     mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Detected architectures"* ]]
     grep -qx "Architectures: amd64" "$(repo_dir)/dists/testrepo/Release"
 }
@@ -301,7 +301,7 @@ write_conf() {
     write_conf 'Codename: other\nComponents: main\nArchitectures: amd64 arm64\n\nCodename: testrepo\nComponents: main\nArchitectures: amd64\n'
     make_deb hello 1.0 arm64
     make_deb hello 1.0 i386
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     # arm64 of the other stanza does not count, i386 is not added to it
     grep -qx "Architectures: amd64 arm64 i386" "${dir}/dists/testrepo/Release"
@@ -316,7 +316,7 @@ write_conf() {
             >"${SCAN_DIR}/.repo/testrepo/conf/distributions/${codename}.conf"
     done
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     grep -qx "Architectures: amd64 arm64" "${dir}/dists/testrepo/Release"
     grep -qx "Architectures: amd64" "${dir}/dists/other/Release"
@@ -326,7 +326,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true"
     write_conf 'codename: testrepo\ncomponents: main\narchitectures:amd64\n'
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Added arm64 to Architectures of testrepo"* ]]
     grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
 }
@@ -335,7 +335,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true"
     write_conf 'Codename: testrepo\nComponents: main\n# comment\n'
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -qx "Architectures: arm64" "$(repo_dir)/dists/testrepo/Release"
 }
 
@@ -344,7 +344,7 @@ write_conf() {
     write_conf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n# comment\n arm64\n'
     make_deb hello 1.0 amd64
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"title=Architecture added"* ]]
     grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
 }
@@ -354,7 +354,7 @@ write_conf() {
     write_conf 'Codename: testrepo\nComponents: main\n \t\nArchitectures: amd64\n'
     make_deb hello 1.0 amd64
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Added arm64 to Architectures of testrepo"* ]]
     [[ "${output}" != *"Added amd64"* ]]
     grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
@@ -364,7 +364,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true"
     write_conf 'Codename:\n testrepo\nComponents: main\nArchitectures: amd64\n'
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
 }
 
@@ -373,7 +373,7 @@ write_conf() {
     write_conf 'Codename: testrepo # x\nComponents: main\nArchitectures: amd64 # arm64\n # i386\n'
     make_deb hello 1.0 arm64
     make_deb hello 1.0 i386
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Added arm64 to Architectures of testrepo"* ]]
     [[ "${output}" == *"Added i386 to Architectures of testrepo"* ]]
     grep -qx "Architectures: amd64 arm64 i386" "$(repo_dir)/dists/testrepo/Release"
@@ -383,7 +383,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true"
     write_conf 'Codename: testrepo\nComponents: main\nArchitectures: amd64 arm64#x\n'
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"title=Architecture added"* ]]
     grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
 }
@@ -392,7 +392,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true"
     write_conf 'Codename: testrepo\r\nComponents: main\r\nArchitectures: amd64\r\n'
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
 }
 
@@ -400,7 +400,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
     write_conf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n'
     make_dsc srcpkg 1.0
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Added source to Architectures of testrepo"* ]]
     gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" | grep -q '^Package: srcpkg$'
 }
@@ -408,7 +408,7 @@ write_conf() {
 @test "a new config of source packages only gets amd64" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
     make_dsc srcpkg 1.0
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Detected architectures: source"* ]]
     grep -qx "Architectures: amd64" "$(repo_dir)/dists/testrepo/Release"
     gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" | grep -q '^Package: srcpkg$'
@@ -418,7 +418,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true"
     write_conf 'Codename: testrepo\nComponents: main\nArchitectures: arm64\n'
     make_deb noarch 2.0 all
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Detected architectures: none"* ]]
     [[ "${output}" != *"title=Architecture added"* ]]
     grep -qx "Architectures: arm64" "$(repo_dir)/dists/testrepo/Release"
@@ -427,7 +427,7 @@ write_conf() {
 @test "an architectures input may span several lines" {
     export ALLOW_UNSIGNED="true" ARCHITECTURES=$'amd64\narm64\n'
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
 }
 
@@ -435,7 +435,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true"
     make_deb hello 1.0 amd64 "${SCAN_DIR}/a"
     make_deb hello 1.0 amd64 "${SCAN_DIR}/b"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "$(grep -c '^Package: hello$' "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages")" -eq 1 ]]
 }
 
@@ -443,7 +443,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true"
     make_deb hello 1.0 amd64
     make_deb hello 2.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello 1.0
     assert_package "${packages}" hello 2.0
@@ -453,7 +453,7 @@ write_conf() {
     export ALLOW_UNSIGNED="true" OVERRIDE="${BATS_TEST_TMPDIR}/override.testrepo"
     echo "hello Priority extra" >"${OVERRIDE}"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -A10 '^Package: hello$' "$(repo_dir)/dists/testrepo/main/binary-amd64/Packages" | grep -qx "Priority: extra"
 }
 
@@ -467,7 +467,7 @@ Components: main
 Architectures: amd64
 EOF
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -qx "Origin: from-config" "$(repo_dir)/dists/testrepo/Release"
 }
 
@@ -476,7 +476,7 @@ EOF
     mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     grep -qx "Components: main extra" "${dir}/dists/testrepo/Release"
     assert_package "${dir}/dists/testrepo/extra/binary-amd64/Packages" hello
@@ -490,7 +490,7 @@ EOF
             >"${SCAN_DIR}/.repo/testrepo/conf/distributions/${codename}.conf"
     done
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     # SignWith is added to all distributions
     verify_signature "${dir}" one "${dir}/gpg.key"
@@ -498,13 +498,16 @@ EOF
     assert_package "${dir}/dists/one/main/binary-amd64/Packages" hello
 }
 
-@test "replaces ##SIGNING_KEY_ID## placeholder in an existing config" {
+@test "sets SignWith to the keys for a v3 ##SIGNING_KEY_ID## placeholder in an existing config" {
     export SIGNING_KEY="${PLAIN_KEY}"
+    fpr="$(gpg --show-keys --with-colons "${BATS_FILE_TMPDIR}/plain.asc" | awk -F: '/^fpr/ { print $10; exit }')"
     mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith: ##SIGNING_KEY_ID##\n' \
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
-    run -0 "${ROOT}/repo.sh"
-    [[ "${output}" != *"SignWith added"* ]]
+    run -0 "${ROOT}/bin/repo.sh"
+    # the placeholder is a comment for reprepro, no longer special: SignWith counts as missing
+    [[ "${output}" == *"::notice title=SignWith added::"* ]]
+    grep -qx "SignWith: ${fpr}" "${TMPDIR}"/tmp.*/.repo/testrepo/conf/distributions
     dir="$(repo_dir)"
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
 }
@@ -516,7 +519,7 @@ EOF
     mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::notice title=SignWith added::"* ]]
     dir="$(repo_dir)"
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
@@ -529,7 +532,7 @@ EOF
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     echo "stale" >"${SCAN_DIR}/.repo/gpg.key"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=SignWith removed::"* ]]
     dir="$(repo_dir)"
     [[ ! -e "${dir}/dists/testrepo/InRelease" ]]
@@ -540,7 +543,7 @@ EOF
     # first run: signed repo, keep its reprepro state as .repo for the second run
     export SIGNING_KEY="${PLAIN_KEY}"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     state="$(find "${TMPDIR}" -mindepth 2 -maxdepth 2 -type d -name .repo)"
     [[ -d "${state}/testrepo/db" ]]
 
@@ -549,7 +552,7 @@ EOF
     cp -R "${state}" "${SCAN_DIR}/"
     cd "${SCAN_DIR}"
     : >"${GITHUB_OUTPUT}"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=Keyring package removed::"* ]]
     dir="$(repo_dir)"
     packages="${dir}/dists/testrepo/main/binary-amd64/Packages"
@@ -567,7 +570,7 @@ EOF
     rm -r "${SCAN_DIR}/.repo/testrepo/pool"
 
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"cleanup missing file gone_1.0_amd64.deb from repo"* ]]
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello
@@ -592,7 +595,7 @@ changed_package_in_db() {
 @test "skips packages already present in an existing repo db, warns if they changed" {
     export ALLOW_UNSIGNED="true"
     changed_package_in_db
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -F "Checking for package hello 1.0 (amd64)" <<<"${output}" | grep -q "OK"
     [[ "${output}" != *"Adding"* ]]
     [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64): new/hello_1.0_amd64.deb in scan-dir differs from the published copy (reprepro state in scan-dir/.repo), which is kept."* ]]
@@ -605,14 +608,14 @@ changed_package_in_db() {
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
     reprepro -b "${SCAN_DIR}/.repo/testrepo" includedeb testrepo "${SCAN_DIR}/hello_1.0_amd64.deb"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Package not replaced"* ]]
 }
 
 @test "fail-on-changed-package fails for a changed package in an existing repo db" {
     export ALLOW_UNSIGNED="true" FAIL_ON_CHANGED_PACKAGE="true"
     changed_package_in_db
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Package not replaced::hello 1.0 (amd64): new/hello_1.0_amd64.deb in scan-dir differs from the published copy (reprepro state in scan-dir/.repo), which is kept."* ]]
     [[ "${output}" == *"::error title=Changed packages::1 package(s) differ"* ]]
     [[ -z "$(repo_dir)" ]]
@@ -624,7 +627,7 @@ changed_package_in_db() {
     echo changed >>"${BATS_TEST_TMPDIR}/build/hello_1.0_amd64/usr/share/doc/hello/README"
     mkdir -p "${SCAN_DIR}/b"
     dpkg-deb --root-owner-group --build "${BATS_TEST_TMPDIR}/build/hello_1.0_amd64" "${SCAN_DIR}/b/hello_1.0_amd64.deb" >/dev/null
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Changed packages::"* ]]
 }
 
@@ -648,7 +651,7 @@ changed_package_in_db() {
     make_deb hello 1.0 amd64
     mkdir -p "${BATS_TEST_TMPDIR}/cwd"
     cd "${BATS_TEST_TMPDIR}/cwd"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello
     assert_package "${packages}" testrepo-keyring
@@ -660,20 +663,20 @@ changed_package_in_db() {
     export SIGNING_KEY="${PLAIN_KEY}"
     make_deb hello 1.0 amd64 "${SCAN_DIR}/sub"
     before="$(find "${SCAN_DIR}" -printf '%P %s\n' | sort)"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "$(find "${SCAN_DIR}" -printf '%P %s\n' | sort)" == "${before}" ]]
 }
 
 @test "fails with a non-existing scan-dir" {
     export ALLOW_UNSIGNED="true" SCAN_DIR="${BATS_TEST_TMPDIR}/does-not-exist"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Missing scan-dir::"* ]]
     [[ ! -e "${SCAN_DIR}" ]]
 }
 
 @test "creates an empty repo from an empty scan-dir" {
     export ALLOW_UNSIGNED="true"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     [[ -f "${dir}/dists/testrepo/Release" ]]
     [[ ! -s "${dir}/dists/testrepo/main/binary-amd64/Packages" ]]
@@ -688,7 +691,7 @@ changed_package_in_db() {
     make_deb libhello 1.0 amd64 "${SCAN_DIR}/a"
     make_deb libhello 1.0 amd64 "${SCAN_DIR}/z"
     make_deb hello 1.0 amd64 "${SCAN_DIR}/zz"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" libhello 1.0
     assert_package "${packages}" hello 1.0
@@ -698,7 +701,7 @@ changed_package_in_db() {
     export ALLOW_UNSIGNED="true" ARCHITECTURES="amd64 arm64"
     make_deb hello 1.0 amd64
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     assert_package "${dir}/dists/testrepo/main/binary-amd64/Packages" hello 1.0
     assert_package "${dir}/dists/testrepo/main/binary-arm64/Packages" hello 1.0
@@ -707,7 +710,7 @@ changed_package_in_db() {
 @test "multiple components: declares all, adds packages to the first" {
     export ALLOW_UNSIGNED="true" COMPONENTS="main contrib"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     grep -qx "Components: main contrib" "${dir}/dists/testrepo/Release"
     assert_package "${dir}/dists/testrepo/main/binary-amd64/Packages" hello
@@ -720,7 +723,7 @@ changed_package_in_db() {
     mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
     printf 'Codename: testrepo\nComponents: mainline\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     grep -qx "Components: mainline main" "${dir}/dists/testrepo/Release"
     assert_package "${dir}/dists/testrepo/main/binary-amd64/Packages" hello
@@ -733,7 +736,7 @@ changed_package_in_db() {
     for version in 1.0 2.0 3.0; do
         make_deb hello "${version}" amd64
     done
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     packages="${dir}/dists/testrepo/main/binary-amd64/Packages"
     refute_package_version "${packages}" hello 1.0
@@ -746,12 +749,12 @@ changed_package_in_db() {
     export ALLOW_UNSIGNED="true" LIMIT="1"
     make_deb hello 1.0 amd64 "${BATS_TEST_TMPDIR}/v1"
     export SCAN_DIR="${BATS_TEST_TMPDIR}/v1"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
 
     export SCAN_DIR="${BATS_TEST_TMPDIR}/scan"
     reuse_state
     make_deb hello 2.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     packages="${dir}/dists/testrepo/main/binary-amd64/Packages"
     refute_package_version "${packages}" hello 1.0
@@ -764,12 +767,12 @@ changed_package_in_db() {
 @test "re-running on the previous state adds nothing and keeps the repo valid" {
     export SIGNING_KEY="${PLAIN_KEY}"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     first="$(repo_dir)"
     pool_first="$(cd "${first}" && find pool -type f -exec sha256sum {} + | sort)"
 
     reuse_state
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"Adding"* ]]
     second="$(repo_dir)"
     [[ "${second}" != "${first}" ]]
@@ -784,7 +787,7 @@ changed_package_in_db() {
 @test "output dir is world-readable" {
     export SIGNING_KEY="${PLAIN_KEY}"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     [[ -z "$(find "${dir}" ! -perm -o+r)" ]]
     [[ -z "$(find "${dir}" -type d ! -perm -o+x)" ]]
@@ -792,7 +795,7 @@ changed_package_in_db() {
 
 @test "GITHUB_OUTPUT contains exactly the outputs (signed, defaults)" {
     export SIGNING_KEY="${PLAIN_KEY}"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     mapfile -t lines <"${GITHUB_OUTPUT}"
     [[ "${#lines[@]}" -eq 5 ]]
     [[ "${lines[0]}" == "dir=${TMPDIR}/"* ]]
@@ -804,7 +807,7 @@ changed_package_in_db() {
 
 @test "GITHUB_OUTPUT contains exactly the outputs (unsigned, custom codename and components)" {
     export ALLOW_UNSIGNED="true" CODENAME="noble" COMPONENTS="  main   contrib "
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     mapfile -t lines <"${GITHUB_OUTPUT}"
     [[ "${#lines[@]}" -eq 5 ]]
     [[ "${lines[0]}" == "dir=${TMPDIR}/"* ]]
@@ -832,7 +835,7 @@ readme_summary() {
 
 @test "README summary step renders the APT setup from the outputs (signed)" {
     export SIGNING_KEY="${PLAIN_KEY}" CODENAME="noble" COMPONENTS="main contrib"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     run -0 readme_summary "https://example.invalid/repo"
     [[ "${output}" == *'sudo curl -sfLo /etc/apt/trusted.gpg.d/testrepo-keyring.asc https://example.invalid/repo/gpg.key'* ]]
     [[ "${output}" == *'echo "deb https://example.invalid/repo/ noble main contrib" | sudo tee /etc/apt/sources.list.d/testrepo.list'* ]]
@@ -842,7 +845,7 @@ readme_summary() {
 
 @test "README summary step renders the APT setup from the outputs (unsigned)" {
     export ALLOW_UNSIGNED="true"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     run -0 readme_summary "https://example.invalid/repo/"
     [[ "${output}" == *'echo "deb [trusted=yes] https://example.invalid/repo/ testrepo main" | sudo tee /etc/apt/sources.list.d/testrepo.list'* ]]
     [[ "${output}" != *"gpg.key"* ]]
@@ -850,7 +853,7 @@ readme_summary() {
 
 @test "output dir only contains dists, pool and gpg.key" {
     export SIGNING_KEY="${PLAIN_KEY}"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "$(find "$(repo_dir)" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | xargs)" == "dists gpg.key pool" ]]
 }
 
@@ -861,7 +864,7 @@ readme_summary() {
     mkdir -p "${TMPDIR}" "${SCAN_DIR}"
     cd "${SCAN_DIR}"
     make_deb hello 1.0 amd64 "${SCAN_DIR}/sub dir"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     [[ "${dir}" == "${TMPDIR}/"* ]]
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
@@ -879,7 +882,7 @@ readme_summary() {
     reprepro -b "${SCAN_DIR}/.repo/testrepo" includedeb testrepo "${BATS_TEST_TMPDIR}/old/gone_1.0_amd64.deb"
     rm -r "${SCAN_DIR}/.repo/testrepo/pool"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello
     refute_package "${packages}" gone
@@ -899,14 +902,14 @@ stanza_field() {
     export ALLOW_UNSIGNED="true"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
     make_deb hello 1.0 amd64
-    run ! "${ROOT}/repo.sh"
+    run ! "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"No section given for 'bare'"* ]]
 }
 
 @test "section/priority fill missing fields" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "utils" ]]
     [[ "$(stanza_field "${packages}" bare Priority)" == "extra" ]]
@@ -916,7 +919,7 @@ stanza_field() {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
     make_deb nosection 1.0 amd64 "${SCAN_DIR}" "Priority: important"
     make_deb nopriority 1.0 amd64 "${SCAN_DIR}" "Section: games"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" nosection Section)" == "utils" ]]
     [[ "$(stanza_field "${packages}" nosection Priority)" == "important" ]]
@@ -927,7 +930,7 @@ stanza_field() {
 @test "section/priority never override a package's own values" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" hello Section)" == "misc" ]]
     [[ "$(stanza_field "${packages}" hello Priority)" == "optional" ]]
@@ -936,7 +939,7 @@ stanza_field() {
 @test "includes a source package with section/priority" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" ARCHITECTURES="amd64 source"
     make_dsc srcpkg 1.0
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     # reprepro exports Sources gzipped only
     sources="${BATS_TEST_TMPDIR}/Sources"
@@ -950,7 +953,7 @@ stanza_field() {
 
 @test "keyring package defaults to section misc and priority optional" {
     export SIGNING_KEY="${PLAIN_KEY}"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     deb="$(find "$(repo_dir)/pool" -name 'testrepo-keyring_*_all.deb')"
     [[ "$(dpkg-deb -f "${deb}" Section)" == "misc" ]]
     [[ "$(dpkg-deb -f "${deb}" Priority)" == "optional" ]]
@@ -960,7 +963,7 @@ stanza_field() {
 
 @test "keyring package uses section/priority" {
     export SIGNING_KEY="${PLAIN_KEY}" SECTION="admin" PRIORITY="important"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     deb="$(find "$(repo_dir)/pool" -name 'testrepo-keyring_*_all.deb')"
     [[ "$(dpkg-deb -f "${deb}" Section)" == "admin" ]]
     [[ "$(dpkg-deb -f "${deb}" Priority)" == "important" ]]
@@ -969,7 +972,7 @@ stanza_field() {
 @test "rejects a source package without section/priority" {
     export ALLOW_UNSIGNED="true" ARCHITECTURES="amd64 source"
     make_dsc srcpkg 1.0
-    run ! "${ROOT}/repo.sh"
+    run ! "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"No section and no priority for 'srcpkg'"* ]]
 }
 
@@ -977,7 +980,7 @@ stanza_field() {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" OVERRIDE="${BATS_TEST_TMPDIR}/override.testrepo"
     printf 'bare Section games\n' >"${OVERRIDE}"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
     # not set by the override file, so the input fills it
@@ -990,7 +993,7 @@ stanza_field() {
     printf '# comment\nb* Priority important\nba* Section games\nboth Section admin\n' >"${OVERRIDE}"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
     make_deb both 1.0 amd64 "${SCAN_DIR}" ""
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "utils" ]]
     [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
@@ -1005,7 +1008,7 @@ stanza_field() {
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     printf 'bare Section games\nbare Priority important\n' >"${SCAN_DIR}/.repo/testrepo/conf/my-override"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
     [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
@@ -1018,7 +1021,7 @@ stanza_field() {
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     printf 'bare Section games\nbare Priority important\n' >"${SCAN_DIR}/.repo/testrepo/conf/my-override"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
     [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
@@ -1031,7 +1034,7 @@ stanza_field() {
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     printf 'bare Section games\nbare Priority important\n' >"${SCAN_DIR}/.repo/testrepo/conf/my-override"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
     [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
@@ -1041,7 +1044,7 @@ stanza_field() {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" ARCHITECTURES="amd64 source"
     make_dsc srcpkg 1.0 "${SCAN_DIR}" "Section: games
 Priority: important"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     sources="${BATS_TEST_TMPDIR}/Sources"
     gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" >"${sources}"
     [[ "$(stanza_field "${sources}" srcpkg Section)" == "games" ]]
@@ -1052,7 +1055,7 @@ Priority: important"
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" OVERRIDE="${BATS_TEST_TMPDIR}/override.testrepo"
     printf '# section in a comment\nbare section games\nbare PRIORITY important\n' >"${OVERRIDE}"
     make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     [[ "$(stanza_field "${packages}" bare Section)" == "utils" ]]
     [[ "$(stanza_field "${packages}" bare Priority)" == "extra" ]]
@@ -1098,7 +1101,7 @@ Priority: important"
     for codename in "${codenames[@]}"; do
         export CODENAME="${codename}"
         : >"${GITHUB_OUTPUT}"
-        run -0 "${ROOT}/repo.sh"
+        run -0 "${ROOT}/bin/repo.sh"
         packages="$(repo_dir)/dists/${codename}/main/binary-amd64/Packages"
         [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
         [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
@@ -1108,7 +1111,7 @@ Priority: important"
 @test "section/priority only fill the field reprepro misses for a source package" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" ARCHITECTURES="amd64 source"
     make_dsc srcpkg 1.0 "${SCAN_DIR}" "Section: games"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     sources="${BATS_TEST_TMPDIR}/Sources"
     gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" >"${sources}"
     [[ "$(stanza_field "${sources}" srcpkg Section)" == "games" ]]
@@ -1122,7 +1125,7 @@ Priority: important"
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     printf 'srcpkg Section admin\nsrcpkg Priority important\n' >"${SCAN_DIR}/.repo/testrepo/conf/dsc-override"
     make_dsc srcpkg 1.0
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     sources="${BATS_TEST_TMPDIR}/Sources"
     gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" >"${sources}"
     [[ "$(stanza_field "${sources}" srcpkg Section)" == "admin" ]]
@@ -1133,7 +1136,7 @@ Priority: important"
     export ALLOW_UNSIGNED="true" RUNNER_TEMP="${BATS_TEST_TMPDIR}/runner"
     make_deb stale 1.0 amd64 "${RUNNER_TEMP}/apt-repo-action-import"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
     assert_package "${packages}" hello
     refute_package "${packages}" stale
@@ -1141,11 +1144,11 @@ Priority: important"
 
 # --- keyring version ----------------------------------------------------------------
 
-# run repo.sh with a fresh output, keyring_deb then points to the published keyring package
-# (repo.sh uses its own fresh gnupg home), run_signed <label>
+# run bin/repo.sh with a fresh output, keyring_deb then points to the published keyring package
+# (bin/repo.sh uses its own fresh gnupg home), run_signed <label>
 run_signed() {
     : >"${GITHUB_OUTPUT}"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     # the highest version, file names do not sort like versions
     local deb
     keyring_deb=""
@@ -1276,7 +1279,7 @@ same_version_keyring() {
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     echo "stale" >"${SCAN_DIR}/.repo/gpg.key"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::notice title=SignWith updated::"* ]]
     dir="$(repo_dir)"
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
@@ -1289,7 +1292,7 @@ same_version_keyring() {
     printf 'Codename: testrepo\nComponents: main\n \t\nArchitectures: amd64\nSignWith: 0123456789ABCDEF\n' \
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::notice title=SignWith updated::"* ]]
     dir="$(repo_dir)"
     verify_signature "${dir}" testrepo "${dir}/gpg.key"
@@ -1300,7 +1303,7 @@ same_version_keyring() {
     dated_gpg expired 1577836800 --quick-gen-key "Expired <expired@example.invalid>" ed25519 sign 1y
     export SIGNING_KEY
     SIGNING_KEY="$(dated_keys expired)"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Unusable signing key::Key $(dated_key expired fingerprint) is expired"* ]]
 }
 
@@ -1318,7 +1321,7 @@ same_version_keyring() {
 
 @test "fails with a set but missing IMPORT_DIR" {
     export ALLOW_UNSIGNED="true" IMPORT_DIR="${BATS_TEST_TMPDIR}/does-not-exist"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Missing import dir::"* ]]
 }
 
@@ -1333,7 +1336,7 @@ same_version_keyring() {
     SIGNING_KEY="$(dated_key key export-secret-keys)"
     before="$(gpg --with-colons --list-sigs | sha256sum)"
     socketdirs_before="$(socketdirs)"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     socketdirs_after="$(socketdirs)"
 
     # no old signatures merged in: the keyring ships exactly the current key
@@ -1366,7 +1369,7 @@ multiline_signwith_config() {
     export SIGNING_KEY="${PLAIN_KEY}"
     multiline_signwith_config
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::notice title=SignWith updated::"* ]]
     dir="$(repo_dir)"
     grep -qx "Architectures: amd64" "${dir}/dists/testrepo/Release"
@@ -1379,7 +1382,7 @@ multiline_signwith_config() {
     export ALLOW_UNSIGNED="true"
     multiline_signwith_config
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::warning title=SignWith removed::"* ]]
     dir="$(repo_dir)"
     grep -qx "Architectures: amd64" "${dir}/dists/testrepo/Release"
@@ -1396,7 +1399,7 @@ multiline_signwith_config() {
         printf "Codename: testrepo\nComponents: main\nArchitectures: amd64\n${signwith}\n" \
             >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
         make_deb hello 1.0 amd64
-        run -0 "${ROOT}/repo.sh"
+        run -0 "${ROOT}/bin/repo.sh"
         [[ "${output}" == *"::warning title=SignWith removed::"* ]]
         [[ ! -e "$(repo_dir)/dists/testrepo/InRelease" ]]
     done
@@ -1409,7 +1412,7 @@ multiline_signwith_config() {
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith:#c\n %s\n' "${fpr}" \
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"title=SignWith"* ]]
     verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
 }
@@ -1482,7 +1485,7 @@ rotate_to_newer_key() {
         GNUPGHOME="${BATS_TEST_TMPDIR}/dated-revoked" gpg --batch --quiet --import 2>/dev/null
     export SIGNING_KEY
     SIGNING_KEY="$(dated_keys revoked)"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Unusable signing key::Key ${fpr} is expired, revoked or cannot sign"* ]]
 }
 
@@ -1490,7 +1493,7 @@ rotate_to_newer_key() {
     dated_gpg cert 1577836800 --quick-gen-key "Cert <cert@example.invalid>" ed25519 cert 0
     export SIGNING_KEY
     SIGNING_KEY="$(dated_keys cert)"
-    run -1 "${ROOT}/repo.sh"
+    run -1 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::error title=Unusable signing key::Key $(dated_key cert fingerprint) is expired, revoked or cannot sign"* ]]
 }
 
@@ -1531,7 +1534,7 @@ rotate_to_newer_key() {
     printf 'Codename: testrepo\nArchitectures: amd64\nSignWith: 0123456789ABCDEF\n# keep me\n FEDCBA9876543210\nComponents: main\n' \
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     dir="$(repo_dir)"
     grep -qx "Architectures: amd64" "${dir}/dists/testrepo/Release"
     grep -qx "Components: main" "${dir}/dists/testrepo/Release"
@@ -1548,7 +1551,7 @@ rotate_to_newer_key() {
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith: %s # current key\n' "${fpr}" \
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"title=SignWith"* ]]
     verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
 }
@@ -1559,7 +1562,7 @@ rotate_to_newer_key() {
     printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith: # no key yet\n' \
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"::notice title=SignWith added::"* ]]
     verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
 }
@@ -1567,7 +1570,7 @@ rotate_to_newer_key() {
 @test "signed: detected architectures, the keyring package adds none" {
     export SIGNING_KEY="${PLAIN_KEY}"
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Detected architectures: arm64"$'\n'* ]]
     dir="$(repo_dir)"
     grep -qx "Architectures: arm64" "${dir}/dists/testrepo/Release"
@@ -1584,7 +1587,7 @@ rotate_to_newer_key() {
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
     make_deb hello 1.0 arm64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" == *"Added arm64 to Architectures of testrepo"* ]]
     [[ "${output}" != *"title=SignWith"* ]]
     dir="$(repo_dir)"
@@ -1603,7 +1606,7 @@ rotate_to_newer_key() {
     printf 'Codename: testrepo\r\nComponents: main\r\nArchitectures: amd64\r\nSignWith: %s\r\n' "${fpr}" \
         >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
     make_deb hello 1.0 amd64
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     [[ "${output}" != *"title=SignWith"* ]]
     verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
 }
@@ -1611,9 +1614,9 @@ rotate_to_newer_key() {
 @test "skips a source package already present in an existing repo db" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" ARCHITECTURES="amd64 source"
     make_dsc srcpkg 1.0
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     reuse_state
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     grep -F "Checking for package srcpkg 1.0 (source)" <<<"${output}" | grep -q "OK"
     [[ "${output}" != *"Adding"* && "${output}" != *"Package not replaced"* ]]
 }

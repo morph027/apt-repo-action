@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# Static checks: linters and consistency of action.yml, scripts and README.
+# Static checks: linters and consistency of action.yml, mise.toml and README (the action.yml <-> Python code
+# contract is tested by tests/unit/test_action_contract.py).
 
 setup() {
     load test_helper
@@ -18,7 +19,7 @@ action_inputs() {
 
 @test "yamllint" {
     require yamllint
-    run -0 yamllint --strict action.yml keyring-nfpm.yaml .pre-commit-config.yaml .github/workflows
+    run -0 yamllint --strict action.yml .pre-commit-config.yaml .github/workflows
 }
 
 @test "jactionlint" {
@@ -50,35 +51,9 @@ action_inputs() {
     done
 }
 
-@test "every env var passed to a script is read by it" {
-    require yq
-    for step in import-from-apt-repo:import.sh create-apt-repo:repo.sh; do
-        mapfile -t vars < <(yq -r ".runs.steps[] | select(.id == \"${step%%:*}\") | .env | keys | .[]" action.yml)
-        [[ "${#vars[@]}" -gt 0 ]]
-        for var in "${vars[@]}"; do
-            grep -q "\${${var}[}:,]" "${step##*:}" || {
-                echo "${var} is passed to ${step##*:} but not read"
-                return 1
-            }
-        done
-    done
-}
-
 @test "README documents exactly the inputs" {
     require yq
     diff <(action_inputs) <(table_names Inputs)
-}
-
-@test "import dir output of import.sh is wired to repo.sh" {
-    require yq
-    # the step running import.sh, its dir output feeds IMPORT_DIR of the step running repo.sh
-    import_id="$(yq -r '.runs.steps[] | select(.run // "" | test("/import\.sh$")) | .id' action.yml)"
-    [[ "${import_id}" == "import-from-apt-repo" ]]
-    [[ "$(yq -r '.runs.steps[] | select(.run // "" | test("/repo\.sh$")) | .env.IMPORT_DIR' action.yml)" == "\${{ steps.${import_id}.outputs.dir }}" ]]
-    # shellcheck disable=SC2016
-    grep -q 'echo "dir=${import_dir}" >>"${GITHUB_OUTPUT}"' import.sh
-    # shellcheck disable=SC2016
-    grep -q 'import_dir="${IMPORT_DIR:-}"' repo.sh
 }
 
 @test "action installs the nfpm version the tests use" {
@@ -86,17 +61,6 @@ action_inputs() {
     mise_version="$(sed -n 's/^nfpm = "\(.*\)"$/\1/p' mise.toml)"
     [[ -n "${mise_version}" ]]
     [[ "$(yq -r '.runs.steps[] | select(.with.repository == "goreleaser/nfpm") | .with.tag' action.yml)" == "v${mise_version}" ]]
-}
-
-@test "README documents exactly the outputs, which repo.sh writes" {
-    require yq
-    mapfile -t outputs < <(yq -r '.outputs | keys | .[]' action.yml | sort)
-    mapfile -t documented < <(table_names Outputs)
-    diff <(printf '%s\n' "${outputs[@]}") <(printf '%s\n' "${documented[@]}")
-    for output in "${outputs[@]}"; do
-        [[ "$(yq -r ".outputs.\"${output}\".value" action.yml)" == "\${{ steps.create-apt-repo.outputs.${output} }}" ]]
-        grep -q "echo \"${output}=" repo.sh
-    done
 }
 
 @test "README default values match action.yml defaults" {

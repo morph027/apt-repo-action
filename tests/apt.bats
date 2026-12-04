@@ -26,7 +26,7 @@ teardown() {
 }
 
 build_and_serve() {
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     serve_dir "$(repo_dir)"
 }
 
@@ -133,7 +133,7 @@ rotation_phase() {
         reuse_state
     fi
     : >"${GITHUB_OUTPUT}"
-    run -0 "${ROOT}/repo.sh"
+    run -0 "${ROOT}/bin/repo.sh"
     phase_output="${output}"
     stop_server
     serve_dir "$(repo_dir)"
