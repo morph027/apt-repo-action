@@ -349,6 +349,40 @@ changed_rebuild() {
     [[ ! -e "$(repo_dir)/pool/main/n/noarch" ]]
 }
 
+@test "published-url detects architectures of this run's packages, not of the published index" {
+    export ALLOW_UNSIGNED="true"
+    serve_source_repo
+    # published: hello amd64 + arm64, noarch. Rebuilt: a changed hello amd64 only
+    changed_rebuild
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Detected architectures: amd64"$'\n'* ]]
+    [[ "${output}" == *"::warning title=Package not replaced::hello 1.0 (amd64)"* ]]
+    dir="$(repo_dir)"
+    # arm64 of the published index is not listed (it would be an empty binary-arm64 without import), the downloaded
+    # published copy of the rebuild is added
+    grep -qx "Architectures: amd64" "${dir}/dists/testrepo/Release"
+    cmp "${SOURCE_REPO}/pool/main/h/hello/hello_1.0_amd64.deb" "${dir}/pool/main/h/hello/hello_1.0_amd64.deb"
+    [[ ! -e "${dir}/dists/testrepo/main/binary-arm64" ]]
+}
+
+@test "published-url: the downloaded keyring package adds no architecture (signed)" {
+    export SIGNING_KEY
+    SIGNING_KEY="$(cat "${BATS_FILE_TMPDIR}/plain.asc")"
+    serve_source_repo
+    make_deb other 1.0 i386
+    export PUBLISHED_URL="http://127.0.0.1:${HTTP_PORT}/"
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Detected architectures: i386"$'\n'* ]]
+    dir="$(repo_dir)"
+    grep -qx "Architectures: i386" "${dir}/dists/testrepo/Release"
+    # the published keyring package (same keys) is kept and published for i386
+    keyring="$(find "${SOURCE_REPO}/pool" -name 'testrepo-keyring_*_all.deb')"
+    cmp "${keyring}" "${dir}/pool/main/t/testrepo-keyring/${keyring##*/}"
+    assert_package "${dir}/dists/testrepo/main/binary-i386/Packages" testrepo-keyring
+    verify_signature "${dir}" testrepo "${dir}/gpg.key"
+}
+
 @test "published-url with fail-on-changed-package fails for a changed rebuild" {
     export ALLOW_UNSIGNED="true" FAIL_ON_CHANGED_PACKAGE="true"
     serve_source_repo

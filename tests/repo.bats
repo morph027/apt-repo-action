@@ -234,6 +234,203 @@ EOF
     done
 }
 
+@test "detects architectures from the packages" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
+    make_deb hello 1.0 arm64
+    make_deb hello 1.0 amd64
+    make_deb noarch 2.0 all
+    make_dsc srcpkg 1.0
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Detected architectures: amd64 arm64 source"* ]]
+    dir="$(repo_dir)"
+    # reprepro lists no "source" in the Release Architectures, but exports the Sources index
+    grep -qx "Architectures: amd64 arm64" "${dir}/dists/testrepo/Release"
+    gzip -dc "${dir}/dists/testrepo/main/source/Sources.gz" | grep -q '^Package: srcpkg$'
+    for arch in amd64 arm64; do
+        assert_package "${dir}/dists/testrepo/main/binary-${arch}/Packages" hello 1.0
+        assert_package "${dir}/dists/testrepo/main/binary-${arch}/Packages" noarch 2.0
+    done
+}
+
+@test "detects imported architectures" {
+    export ALLOW_UNSIGNED="true" IMPORT_DIR="${BATS_TEST_TMPDIR}/import"
+    make_deb old 1.0 i386 "${IMPORT_DIR}"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    grep -qx "Architectures: amd64 i386" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "falls back to amd64 for arch-independent packages only" {
+    export ALLOW_UNSIGNED="true"
+    make_deb noarch 2.0 all
+    run -0 "${ROOT}/repo.sh"
+    grep -qx "Architectures: amd64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "appends detected architectures to an existing config" {
+    export ALLOW_UNSIGNED="true"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Added arm64 to Architectures"* ]]
+    dir="$(repo_dir)"
+    grep -qx "Architectures: amd64 arm64" "${dir}/dists/testrepo/Release"
+    assert_package "${dir}/dists/testrepo/main/binary-arm64/Packages" hello 1.0
+}
+
+@test "an architectures input is not extended" {
+    export ALLOW_UNSIGNED="true" ARCHITECTURES="amd64"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n' >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"Detected architectures"* ]]
+    grep -qx "Architectures: amd64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+# write the reprepro config of an existing state: write_conf <printf format> [args...]
+write_conf() {
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    # shellcheck disable=SC2059
+    printf "$@" >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+}
+
+@test "appends detected architectures only to the stanza of the codename" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename: other\nComponents: main\nArchitectures: amd64 arm64\n\nCodename: testrepo\nComponents: main\nArchitectures: amd64\n'
+    make_deb hello 1.0 arm64
+    make_deb hello 1.0 i386
+    run -0 "${ROOT}/repo.sh"
+    dir="$(repo_dir)"
+    # arm64 of the other stanza does not count, i386 is not added to it
+    grep -qx "Architectures: amd64 arm64 i386" "${dir}/dists/testrepo/Release"
+    grep -qx "Architectures: amd64 arm64" "${dir}/dists/other/Release"
+}
+
+@test "appends detected architectures only to the conf file of the codename" {
+    export ALLOW_UNSIGNED="true"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    for codename in other testrepo; do
+        printf 'Codename: %s\nComponents: main\nArchitectures: amd64\n' "${codename}" \
+            >"${SCAN_DIR}/.repo/testrepo/conf/distributions/${codename}.conf"
+    done
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    dir="$(repo_dir)"
+    grep -qx "Architectures: amd64 arm64" "${dir}/dists/testrepo/Release"
+    grep -qx "Architectures: amd64" "${dir}/dists/other/Release"
+}
+
+@test "appends detected architectures to a lowercase field without space" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'codename: testrepo\ncomponents: main\narchitectures:amd64\n'
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Added arm64 to Architectures of testrepo"* ]]
+    grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "adds a missing Architectures field to the stanza of the codename" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename: testrepo\nComponents: main\n# comment\n'
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    grep -qx "Architectures: arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "architectures on a continuation line are not appended again" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n# comment\n arm64\n'
+    make_deb hello 1.0 amd64
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"title=Architecture added"* ]]
+    grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "a whitespace-only line does not end the stanza (like reprepro)" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename: testrepo\nComponents: main\n \t\nArchitectures: amd64\n'
+    make_deb hello 1.0 amd64
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Added arm64 to Architectures of testrepo"* ]]
+    [[ "${output}" != *"Added amd64"* ]]
+    grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "appends detected architectures for a codename on a continuation line" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename:\n testrepo\nComponents: main\nArchitectures: amd64\n'
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "architectures in comments do not count, added ones go before the comment (like reprepro)" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename: testrepo # x\nComponents: main\nArchitectures: amd64 # arm64\n # i386\n'
+    make_deb hello 1.0 arm64
+    make_deb hello 1.0 i386
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Added arm64 to Architectures of testrepo"* ]]
+    [[ "${output}" == *"Added i386 to Architectures of testrepo"* ]]
+    grep -qx "Architectures: amd64 arm64 i386" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "a comment may start within a word (like reprepro)" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename: testrepo\nComponents: main\nArchitectures: amd64 arm64#x\n'
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"title=Architecture added"* ]]
+    grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "appends detected architectures to a CRLF config" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename: testrepo\r\nComponents: main\r\nArchitectures: amd64\r\n'
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "appends source for a source package to an existing config" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
+    write_conf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\n'
+    make_dsc srcpkg 1.0
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Added source to Architectures of testrepo"* ]]
+    gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" | grep -q '^Package: srcpkg$'
+}
+
+@test "a new config of source packages only gets amd64" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
+    make_dsc srcpkg 1.0
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Detected architectures: source"* ]]
+    grep -qx "Architectures: amd64" "$(repo_dir)/dists/testrepo/Release"
+    gzip -dc "$(repo_dir)/dists/testrepo/main/source/Sources.gz" | grep -q '^Package: srcpkg$'
+}
+
+@test "the amd64 fallback is not appended to an existing config" {
+    export ALLOW_UNSIGNED="true"
+    write_conf 'Codename: testrepo\nComponents: main\nArchitectures: arm64\n'
+    make_deb noarch 2.0 all
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Detected architectures: none"* ]]
+    [[ "${output}" != *"title=Architecture added"* ]]
+    grep -qx "Architectures: arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
+@test "an architectures input may span several lines" {
+    export ALLOW_UNSIGNED="true" ARCHITECTURES=$'amd64\narm64\n'
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    grep -qx "Architectures: amd64 arm64" "$(repo_dir)/dists/testrepo/Release"
+}
+
 @test "adds a package found multiple times only once" {
     export ALLOW_UNSIGNED="true"
     make_deb hello 1.0 amd64 "${SCAN_DIR}/a"
@@ -814,6 +1011,32 @@ stanza_field() {
     [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
 }
 
+@test "section/priority respect an override file after a whitespace-only line (like reprepro)" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\n \t\nArchitectures: amd64\nDebOverride: my-override\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    printf 'bare Section games\nbare Priority important\n' >"${SCAN_DIR}/.repo/testrepo/conf/my-override"
+    make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
+    run -0 "${ROOT}/repo.sh"
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
+    [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
+}
+
+@test "section/priority respect an override file with comments and continuation lines (like reprepro)" {
+    export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename:\n testrepo # c\nComponents: main\nArchitectures: amd64\nDebOverride: # c\n my-override # c\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    printf 'bare Section games\nbare Priority important\n' >"${SCAN_DIR}/.repo/testrepo/conf/my-override"
+    make_deb bare 1.0 amd64 "${SCAN_DIR}" ""
+    run -0 "${ROOT}/repo.sh"
+    packages="$(repo_dir)/dists/testrepo/main/binary-amd64/Packages"
+    [[ "$(stanza_field "${packages}" bare Section)" == "games" ]]
+    [[ "$(stanza_field "${packages}" bare Priority)" == "important" ]]
+}
+
 @test "section/priority never override what reprepro finds for a source package" {
     export ALLOW_UNSIGNED="true" SECTION="utils" PRIORITY="extra" ARCHITECTURES="amd64 source"
     make_dsc srcpkg 1.0 "${SCAN_DIR}" "Section: games
@@ -1060,6 +1283,18 @@ same_version_keyring() {
     [[ "$(head -n1 "${dir}/gpg.key")" == "-----BEGIN PGP PUBLIC KEY BLOCK-----" ]]
 }
 
+@test "a whitespace-only line does not end the stanza for SignWith (like reprepro)" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\n \t\nArchitectures: amd64\nSignWith: 0123456789ABCDEF\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::notice title=SignWith updated::"* ]]
+    dir="$(repo_dir)"
+    verify_signature "${dir}" testrepo "${dir}/gpg.key"
+}
+
 @test "fails with an expired signing key" {
     # created 2020-01-01, expired 2021
     dated_gpg expired 1577836800 --quick-gen-key "Expired <expired@example.invalid>" ed25519 sign 1y
@@ -1149,6 +1384,34 @@ multiline_signwith_config() {
     dir="$(repo_dir)"
     grep -qx "Architectures: amd64" "${dir}/dists/testrepo/Release"
     [[ ! -e "${dir}/dists/testrepo/InRelease" ]]
+}
+
+@test "removes a SignWith without key ids when unsigned" {
+    export ALLOW_UNSIGNED="true"
+    # the placeholder of the former template is a comment for reprepro, as are the other values
+    for signwith in 'SignWith: ##SIGNING_KEY_ID##' 'SignWith:#c\n 0123456789ABCDEF' 'SignWith:\n 0123456789ABCDEF'; do
+        rm -rf "${SCAN_DIR}/.repo"
+        mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+        # shellcheck disable=SC2059
+        printf "Codename: testrepo\nComponents: main\nArchitectures: amd64\n${signwith}\n" \
+            >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+        make_deb hello 1.0 amd64
+        run -0 "${ROOT}/repo.sh"
+        [[ "${output}" == *"::warning title=SignWith removed::"* ]]
+        [[ ! -e "$(repo_dir)/dists/testrepo/InRelease" ]]
+    done
+}
+
+@test "keeps a SignWith key after a comment-only first line" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    fpr="$(gpg --show-keys --with-colons "${BATS_FILE_TMPDIR}/plain.asc" | awk -F: '/^fpr/ { print $10; exit }')"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith:#c\n %s\n' "${fpr}" \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"title=SignWith"* ]]
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
 }
 
 # two keys, then only the newer one: rotate_to_newer_key, sets bumped_version
@@ -1276,6 +1539,61 @@ rotate_to_newer_key() {
     conf="$(find "${TMPDIR}" -path '*/.repo/testrepo/conf/distributions')"
     run ! grep -q FEDCBA9876543210 "${conf}"
     grep -qx "# keep me" "${conf}"
+}
+
+@test "no SignWith notice for an unchanged SignWith with a comment" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    fpr="$(gpg --show-keys --with-colons "${BATS_FILE_TMPDIR}/plain.asc" | awk -F: '/^fpr/ { print $10; exit }')"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith: %s # current key\n' "${fpr}" \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" != *"title=SignWith"* ]]
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+}
+
+@test "adds SignWith to a SignWith with only a comment" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith: # no key yet\n' \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"::notice title=SignWith added::"* ]]
+    verify_signature "$(repo_dir)" testrepo "$(repo_dir)/gpg.key"
+}
+
+@test "signed: detected architectures, the keyring package adds none" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Detected architectures: arm64"$'\n'* ]]
+    dir="$(repo_dir)"
+    grep -qx "Architectures: arm64" "${dir}/dists/testrepo/Release"
+    assert_package "${dir}/dists/testrepo/main/binary-arm64/Packages" testrepo-keyring
+    [[ ! -e "${dir}/dists/testrepo/main/binary-amd64" ]]
+    verify_signature "${dir}" testrepo "${dir}/gpg.key"
+}
+
+@test "signed: appends detected architectures to an existing signed config" {
+    export SIGNING_KEY="${PLAIN_KEY}"
+    fpr="$(gpg --show-keys --with-colons "${BATS_FILE_TMPDIR}/plain.asc" | awk -F: '/^fpr/ { print $10; exit }')"
+    mkdir -p "${SCAN_DIR}/.repo/testrepo/conf"
+    printf 'Codename: testrepo\nComponents: main\nArchitectures: amd64\nSignWith: %s\n' "${fpr}" \
+        >"${SCAN_DIR}/.repo/testrepo/conf/distributions"
+    make_deb hello 1.0 amd64
+    make_deb hello 1.0 arm64
+    run -0 "${ROOT}/repo.sh"
+    [[ "${output}" == *"Added arm64 to Architectures of testrepo"* ]]
+    [[ "${output}" != *"title=SignWith"* ]]
+    dir="$(repo_dir)"
+    grep -qx "Architectures: amd64 arm64" "${dir}/dists/testrepo/Release"
+    for arch in amd64 arm64; do
+        assert_package "${dir}/dists/testrepo/main/binary-${arch}/Packages" hello 1.0
+        assert_package "${dir}/dists/testrepo/main/binary-${arch}/Packages" testrepo-keyring
+    done
+    verify_signature "${dir}" testrepo "${dir}/gpg.key"
 }
 
 @test "no SignWith notice for an unchanged SignWith in a CRLF config" {

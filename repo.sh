@@ -19,7 +19,8 @@ suite="${SUITE:-${repo_name}}"
 label="${LABEL:-${repo_name}}"
 codename="${CODENAME:-${repo_name}}"
 components="${COMPONENTS:-main}"
-architectures="${ARCHITECTURES:-amd64}"
+# empty: detected from the packages (see detect_architectures)
+architectures="${ARCHITECTURES:-}"
 # fallbacks for packages without Section/Priority (reprepro refuses those)
 section="${SECTION:-}"
 priority="${PRIORITY:-}"
@@ -92,21 +93,129 @@ find_packages() {
     fi
 }
 
+# architectures of the packages below the dirs, space separated: binary architectures sorted, "source" (for .dsc)
+# last, empty if none. "all" is no repository architecture (reprepro adds those packages to every architecture).
+# detect_architectures <dir>...
+detect_architectures() {
+    local dir package arch archs=() has_source=""
+    declare -A seen=()
+    for dir in "$@"; do
+        while IFS= read -r package; do
+            [[ -n "${package}" ]] || continue
+            if [[ "${package##*.}" == "dsc" ]]; then
+                has_source=1
+                continue
+            fi
+            arch="$(dpkg-deb -f "${package}" Architecture)"
+            if [[ -n "${arch}" && "${arch}" != "all" ]]; then
+                seen["${arch}"]=1
+            fi
+        done < <(find_packages "${dir}")
+    done
+    if [[ "${#seen[@]}" -gt 0 ]]; then
+        mapfile -t archs < <(printf '%s\n' "${!seen[@]}" | LC_ALL=C sort)
+    fi
+    if [[ -n "${has_source}" ]]; then
+        archs+=(source)
+    fi
+    echo "${archs[*]}"
+}
+
+# append the architectures missing in the Architectures field of the stanza of the codename, prints the added ones.
+# add_architectures <distributions file> <codename> <space separated architectures>
+# like reprepro: field names are case-insensitive, stanzas are separated by empty lines (a whitespace-only line is a
+# continuation line), continuation lines (leading whitespace) belong to the previous field, "#" starts a comment
+# anywhere in a line, "#" lines are kept and do not end a field. Codename and architectures are compared as plain
+# strings, a stanza without the field gets one, added architectures go before a comment, CRLF line endings are kept.
+add_architectures() {
+    CODENAME="$2" ARCHS="$3" awk -v out="$1.new" '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        function flush(   i, k, nw, w, add, line, cr, c, pre) {
+            add = ""
+            if (n > 0 && trim(cn) == ENVIRON["CODENAME"]) {
+                nw = split(ENVIRON["ARCHS"], w, " ")
+                for (k = 1; k <= nw; k++) {
+                    if (!(w[k] in have)) {
+                        have[w[k]] = 1
+                        add = add " " w[k]
+                        print w[k]
+                    }
+                }
+            }
+            for (i = 1; i <= n; i++) {
+                line = buf[i]
+                if (i == archline && add != "") {
+                    # before a comment and a trailing CR
+                    cr = sub(/\r$/, "", line) ? "\r" : ""
+                    c = index(line, "#")
+                    if (c) {
+                        pre = substr(line, 1, c - 1)
+                        sub(/[[:space:]]+$/, "", pre)
+                        line = pre add " " substr(line, c)
+                    } else {
+                        line = line add
+                    }
+                    line = line cr
+                }
+                print line > out
+            }
+            if (add != "" && !archline) print "Architectures:" add (crlf ? "\r" : "") > out
+            n = 0; cn = ""; archline = 0; in_arch = 0; in_codename = 0; split("", have)
+        }
+        {
+            raw = $0
+            line = $0
+            if (sub(/\r$/, "", line)) crlf = 1
+        }
+        line == "" { flush(); print raw > out; next }
+        line ~ /^#/ { buf[++n] = raw; next }
+        {
+            buf[++n] = raw
+            if (line ~ /^[[:space:]]/) {
+                val = line
+            } else {
+                key = tolower(trim(substr(line, 1, index(line, ":") - 1)))
+                val = index(line, ":") ? substr(line, index(line, ":") + 1) : ""
+                in_arch = (key == "architectures")
+                in_codename = (key == "codename")
+                if (in_arch && !archline) archline = n
+            }
+            # like reprepro, a "#" starts a comment anywhere in a line
+            sub(/#.*/, "", val)
+            # the value may continue on the next lines
+            if (in_codename) cn = cn " " val
+            if (in_arch) {
+                nv = split(val, v, " ")
+                for (k = 1; k <= nv; k++) have[v[k]] = 1
+            }
+        }
+        END { flush() }
+    ' "$1" && mv "$1.new" "$1"
+}
+
 # key ids of all SignWith fields of a reprepro distributions file, one per line (incl. continuation lines)
-# like reprepro, "#" lines are ignored and do not end a field
+# like reprepro, "#" lines are ignored and do not end a field, a "#" starts a comment anywhere in a line
 signwith_values() {
     awk '
         { sub(/\r$/, "") }
+        # an empty line ends the field, a line emptied by removing a comment does not
+        /^$/ { in_signwith = 0; next }
         /^#/ { next }
+        { sub(/#.*/, "") }
         /^[^[:space:]]/ { in_signwith = (tolower($0) ~ /^signwith:/); if (in_signwith) sub(/^[^:]*:/, "") }
-        /^[[:space:]]*$/ { in_signwith = 0 }
         in_signwith { for (i = 1; i <= NF; i++) print $i }
     ' "$1" | sort -u
 }
 
+# does a reprepro distributions file have a SignWith field (with or without a value, e.g. only a comment)?
+has_signwith() {
+    awk '{ sub(/\r$/, "") } /^[^[:space:]#]/ && tolower($0) ~ /^signwith:/ { found = 1 } END { exit !found }' "$1"
+}
+
 # set SignWith of every stanza (empty value: remove it), set_signwith <distributions file> <key ids>
-# field names are case-insensitive for reprepro, stanzas are separated by blank lines,
-# continuation lines (leading whitespace) belong to the previous field, "#" lines are kept and do not end a field
+# field names are case-insensitive for reprepro, stanzas are separated by empty lines (a whitespace-only line is a
+# continuation line), continuation lines (leading whitespace) belong to the previous field, "#" lines are kept and do
+# not end a field
 set_signwith() {
     awk -v signwith="${2:+SignWith: $2}" '
         function flush() {
@@ -114,7 +223,7 @@ set_signwith() {
             if (fields && signwith != "") print signwith
             n = 0; fields = 0
         }
-        /^[[:space:]]*$/ { flush(); in_signwith = 0; print; next }
+        /^\r?$/ { flush(); in_signwith = 0; print; next }
         /^#/ { buf[++n] = $0; next }
         /^[^[:space:]]/ { in_signwith = (tolower($0) ~ /^signwith:/) }
         in_signwith { next }
@@ -553,6 +662,22 @@ else
     load_published_index
 fi
 
+# architectures input unset: the architectures of the imported and scanned packages (the keyring package and the
+# published copies of rebuilds add none), appended to an existing config below.
+# whitespace incl. newlines separates them (e.g. a YAML block scalar)
+read -r -d '' -a architectures_list <<<"${architectures}" || true
+detected_architectures=()
+if [[ "${#architectures_list[@]}" -eq 0 ]]; then
+    read -r -a detected_architectures <<<"$(detect_architectures "${import_dir}" "${scan_dir}")"
+    echo "Detected architectures: ${detected_architectures[*]:-none}"
+    architectures_list=("${detected_architectures[@]}")
+    # a new config needs a binary architecture: amd64 for only arch-independent or source packages (or none)
+    if [[ "${#architectures_list[@]}" -eq 0 || "${architectures_list[0]}" == "source" ]]; then
+        architectures_list=(amd64 "${architectures_list[@]}")
+    fi
+fi
+architectures="${architectures_list[*]}"
+
 if [ -d "${scan_dir}/.repo" ]; then
     cp -Rv "${scan_dir}/.repo" "${tmpdir}"/
 else
@@ -591,6 +716,15 @@ for dist_conf in "${dist_confs[@]}"; do
             sed -i "s,^Components: \(.*\),Components: \1 ${c}," "${dist_conf}"
         fi
     done
+    # detected architectures missing in the stanza of the codename, e.g. a package of a new architecture
+    # (only the actually detected ones, not the amd64 fallback of a new config)
+    if [[ "${#detected_architectures[@]}" -gt 0 ]]; then
+        added_architectures="$(add_architectures "${dist_conf}" "${codename}" "${detected_architectures[*]}")"
+        while IFS= read -r a; do
+            [[ -n "${a}" ]] || continue
+            echo "::notice title=Architecture added::Added ${a} to Architectures of ${codename} in ${dist_conf##*/.repo/}."
+        done <<<"${added_architectures}"
+    fi
 done
 
 # export key, configure reprepro (sign w/ multiple keys)
@@ -613,7 +747,7 @@ if [[ -n "${signing_enabled}" ]]; then
 else
     # no key to sign with: drop SignWith from existing config (case-insensitive, like reprepro) and stale public key
     for dist_conf in "${dist_confs[@]}"; do
-        if [[ -n "$(signwith_values "${dist_conf}")" ]]; then
+        if has_signwith "${dist_conf}"; then
             echo "::warning title=SignWith removed::Removed SignWith from ${dist_conf##*/.repo/} because no signing-key was provided."
             set_signwith "${dist_conf}" ""
         fi
@@ -653,15 +787,27 @@ packages+=("${scanned_packages[@]}")
 override_file() {
     local dist_conf file
     for dist_conf in "${dist_confs[@]}"; do
-        file="$(awk -v codename="${codename}" -v key="${1,,}" '
-            function flush() { if (cn == codename && ov != "") print ov; cn = ""; ov = "" }
-            /^[[:space:]]*$/ { flush(); next }
-            /^[^[:space:]#][^:]*:/ {
-                k = tolower(substr($0, 1, index($0, ":") - 1))
-                v = substr($0, index($0, ":") + 1)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-                if (k == "codename") cn = v
-                if (k == key) ov = v
+        # like reprepro: a "#" starts a comment anywhere in a line, values may continue on the next lines
+        file="$(CODENAME="${codename}" awk -v key="${1,,}" '
+            function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+            function flush() {
+                if (trim(cn) == ENVIRON["CODENAME"] && trim(ov) != "") print trim(ov)
+                cn = ""; ov = ""; field = ""
+            }
+            { sub(/\r$/, "") }
+            /^$/ { flush(); next }
+            /^#/ { next }
+            {
+                line = $0
+                sub(/#.*/, "", line)
+                if (line ~ /^[[:space:]]/) {
+                    v = line
+                } else {
+                    field = tolower(substr(line, 1, index(line, ":") - 1))
+                    v = index(line, ":") ? substr(line, index(line, ":") + 1) : ""
+                }
+                if (field == "codename") cn = cn " " v
+                if (field == key) ov = ov " " v
             }
             END { flush() }
         ' "${dist_conf}")"

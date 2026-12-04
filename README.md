@@ -15,7 +15,7 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 | `label` | `false` | `${{ inputs.repo-name }}` | [Label](https://wiki.debian.org/DebianRepository/Format#Label) |
 | `codename` | `false` | `${{ inputs.repo-name }}` | [Codename](https://wiki.debian.org/DebianRepository/Format#Codename) |
 | `components` | `false` | `main` | [Components](https://wiki.debian.org/DebianRepository/Format#Components) |
-| `architectures` | `false` | `amd64` | [Architectures](https://wiki.debian.org/DebianRepository/Format#Architectures) |
+| `architectures` | `false` | detected | Space separated [Architectures](https://wiki.debian.org/DebianRepository/Format#Architectures). If unset, detected from the imported and scanned packages: their binary architectures, plus `source` if there are `.dsc` files. A new config gets `amd64` if there is no binary architecture (only architecture independent (`all`) or source packages, or none). Detected architectures missing in the stanza of the codename of an existing `scan-dir/.repo` config are appended to it. Without `scan-dir/.repo`, only architectures of this run's packages are listed: import the others with `import-from-repo-url` (one `deb-<arch>` line per architecture) or set `architectures`. |
 | `section` | `false` | `n/a` | [Section](https://www.debian.org/doc/debian-policy/ch-archive.html#sections) for packages without one (reprepro refuses those, `.dsc` files never have one). Only used if neither the package, the `Section` entry of the override file nor (for `.dsc`) the sources provide it. Packages imported via `import-from-repo-url` are added again, so they get the current value too. Also used for the keyring package (default `misc`). |
 | `priority` | `false` | `n/a` | [Priority](https://www.debian.org/doc/debian-policy/ch-archive.html#priorities) for packages without one, same rules as `section`. Keyring package default `optional`. |
 | `limit` | `false` | `0` | How many package versions to keep (0 = unlimited). |
@@ -133,7 +133,6 @@ env:
   REPO_NAME: caddy
   CODENAME: jammy
   COMPONENTS: main
-  ARCHITECTURES: amd64 arm64
 
 jobs:
   build:
@@ -165,7 +164,7 @@ jobs:
           published-url: ${{ steps.pages.outputs.base_url }}
           codename: ${{ env.CODENAME }}
           components: ${{ env.COMPONENTS }}
-          architectures: ${{ env.ARCHITECTURES }}
+          # architectures are detected from the packages (incl. imported ones), set architectures to override them
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

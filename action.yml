@@ -36,7 +36,12 @@ inputs:
     default: main
   architectures:
     description: >-
-      Architectures. If unset, defaults to amd64.
+      Space separated architectures of the repository. If unset, detected from the packages (imported and in
+      scan-dir): their binary architectures, plus source for .dsc files. A new config gets amd64 if there is no
+      binary architecture (only arch-independent or source packages, or none). Detected architectures missing in the
+      stanza of the codename of an existing scan-dir/.repo config are appended to it. Without scan-dir/.repo, only
+      architectures of this run's packages are listed: import the others with import-from-repo-url (one deb-<arch>
+      line per architecture) or set architectures.
   section:
     description: >-
       Section for packages without one (e.g. source packages). Never overrides a package's own section
