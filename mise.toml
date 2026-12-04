@@ -1,6 +1,6 @@
 [tools]
-actionlint = "1.7.12"
 bats = "1.14.0"
+jactionlint = "2.7.0"
 nfpm = "2.49.0"
 uv = "0.13.9"
 yamllint = "1.38.0"
