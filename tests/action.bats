@@ -21,9 +21,9 @@ action_inputs() {
     run -0 yamllint --strict action.yml keyring-nfpm.yaml .pre-commit-config.yaml .github/workflows
 }
 
-@test "actionlint" {
-    require actionlint
-    run -0 actionlint .github/workflows/*.yml
+@test "jactionlint" {
+    require jactionlint
+    run -0 jactionlint --profile correctness .github/workflows/*.yml
 }
 
 @test "every input is used" {
