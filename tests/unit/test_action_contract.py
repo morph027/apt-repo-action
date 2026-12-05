@@ -153,3 +153,16 @@ def test_reprepro_apt_cache_is_keyed_on_the_runner_distribution() -> None:
     # the codename is detected before the cache step uses it
     assert ids.index("runner-codename") < ACTION["runs"]["steps"].index(cache_steps[0])
     assert cache_steps[0]["with"]["version"] == "${{ steps.runner-codename.outputs.codename }}"
+
+
+def test_python_is_only_cached_when_the_runner_lacks_it() -> None:
+    """cache-python only where uv downloads a managed CPython, else setup-uv warns about a missing cache path."""
+    steps = ACTION["runs"]["steps"]
+    ids = [s.get("id") for s in steps]
+    detect = steps[ids.index("runner-python")]
+    # the version the action's uv runs use, not a copy of it
+    assert '"${GITHUB_ACTION_PATH}/.python-version"' in detect["run"]
+    setup_uv = [s for s in steps if s.get("uses", "").startswith("astral-sh/setup-uv@")]
+    assert len(setup_uv) == 1
+    assert ids.index("runner-python") < steps.index(setup_uv[0])
+    assert setup_uv[0]["with"]["cache-python"] == "${{ steps.runner-python.outputs.missing }}"

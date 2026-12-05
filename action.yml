@@ -156,6 +156,19 @@ runs:
         fileName: '*Linux_x86_64.tar.gz'
         extract: true
         out-file-path: "/tmp/"
+    - name: Detect the action's Python on the runner
+      id: runner-python
+      # uv uses a system Python of the version in .python-version (pythonX.Y or python3 on PATH) and downloads a
+      # managed CPython otherwise: only then is there something for setup-uv to cache (cache-python below)
+      run: |
+        want="$(cat "${GITHUB_ACTION_PATH}/.python-version")"
+        if command -v "python${want}" >/dev/null ||
+          [ "$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" = "${want}" ]; then
+          echo "missing=false" >> "${GITHUB_OUTPUT}"
+        else
+          echo "missing=true" >> "${GITHUB_OUTPUT}"
+        fi
+      shell: bash
     - name: Install uv
       # side effects for the rest of the caller's job (setup-uv always does this): uv (this version), the uv python
       # dir and ~/.local/bin are added to PATH, UV_PYTHON_INSTALL_DIR and UV_CACHE_DIR (unless already set) are
@@ -173,8 +186,9 @@ runs:
         cache-dependency-glob: ${{ github.action_path }}/uv.lock
         # separate from a cache of the caller's own setup-uv step
         cache-suffix: apt-repo-action
-        # the managed CPython downloaded where 3.14 is not on the runner (e.g. ubuntu-24.04)
-        cache-python: true
+        # the managed CPython downloaded where 3.14 is not on the runner (e.g. ubuntu-24.04); with the system Python
+        # (e.g. ubuntu-26.04) there is nothing to cache and setup-uv would warn that the Python cache path is missing
+        cache-python: ${{ steps.runner-python.outputs.missing }}
         # nothing to save if the job fails before the action's first uv run
         ignore-nothing-to-cache: true
         # would stay registered for the caller's later steps
