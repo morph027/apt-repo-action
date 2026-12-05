@@ -207,17 +207,17 @@ jobs:
   build:
     runs-on: ubuntu-26.04
     outputs:
-      artifact_id: ${{ steps.upload-artifact.outputs.artifact-id }}
+      artifact_id: ${{ steps.upload-artifact.outputs.artifact_id }}
       keyring: ${{ steps.create-apt-repo.outputs.keyring }}
       repo-name: ${{ steps.create-apt-repo.outputs.repo-name }}
       codename: ${{ steps.create-apt-repo.outputs.codename }}
       components: ${{ steps.create-apt-repo.outputs.components }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Setup Pages
         id: pages
-        uses: actions/configure-pages@v4
+        uses: actions/configure-pages@v6
       - name: Create packages
         run: |
           ...
@@ -235,7 +235,8 @@ jobs:
           components: ${{ env.COMPONENTS }}
           # architectures are detected from the packages (incl. imported ones), set architectures to override them
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        id: upload-artifact
+        uses: actions/upload-pages-artifact@v5
         with:
           name: github-pages
           path: ${{ steps.create-apt-repo.outputs.dir }}
@@ -248,7 +249,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
       - name: Adding summary
         env:
           KEYRING: ${{ needs.build.outputs.keyring }}
