@@ -1,7 +1,9 @@
 """gpg colon listing decisions the integration tests do not reach."""
 
+import contextlib
 import os
 import signal
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -95,3 +97,24 @@ def test_signal_cannot_interrupt_cleanup(tmp_path: Path, monkeypatch: pytest.Mon
         assert signal.getsignal(signal.SIGTERM) is on_signal
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def test_signal_before_cleanup_defers_signals_still_cleans_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = config.Paths(tmp_path, tmp_path / "repo")
+    monkeypatch.setenv("GNUPGHOME", "")
+    gpgconf: list[list[str]] = []
+    monkeypatch.setattr(gpg.subprocess, "run", lambda args, **_kwargs: gpgconf.append(args))
+
+    # a first signal right before signals_deferred installs its handlers: the SystemExit of __main__._on_signal
+    @contextlib.contextmanager
+    def interrupted() -> Iterator[None]:
+        raise SystemExit(143)
+        yield
+
+    monkeypatch.setattr(gpg.proc, "signals_deferred", interrupted)
+    with pytest.raises(SystemExit) as exc, gpg.home(paths) as home:
+        (home / "private-keys-v1.d").mkdir()
+    assert exc.value.code == 143
+    assert not home.exists()
+    # the agent is stopped too
+    assert ["gpgconf", "--kill", "all"] in gpgconf

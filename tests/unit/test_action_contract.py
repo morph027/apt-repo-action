@@ -2,7 +2,8 @@
 
 Every env var of the import/repo steps is read, the dir output of the import step feeds IMPORT_DIR of the repo step,
 README, action.yml and the outputs written by repo.py agree, every input is used, declared and documented with its
-default, and the action installs the nfpm version of mise.toml (the tests use it).
+default, and the action installs the nfpm and uv versions of mise.toml (the tests use them, the README names the uv
+version).
 """
 
 import re
@@ -130,6 +131,17 @@ def test_action_installs_the_nfpm_version_the_tests_use() -> None:
         if (s.get("with") or {}).get("repository") == "goreleaser/nfpm"
     ]
     assert tags == [f"v{mise_version}"]
+
+
+def test_action_installs_the_uv_version_the_tests_use() -> None:
+    mise_version = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]["uv"]
+    assert mise_version
+    versions = [
+        s["with"]["version"] for s in ACTION["runs"]["steps"] if s.get("uses", "").startswith("astral-sh/setup-uv@")
+    ]
+    assert versions == [mise_version]
+    # the setup-uv bullet of the breaking changes names the version put on PATH
+    assert re.findall(r"\buv (\d+\.\d+\.\d+)", README) == [mise_version]
 
 
 def test_readme_default_values_match_action_yml_defaults() -> None:

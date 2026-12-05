@@ -18,9 +18,12 @@ from .config import Paths
 def home(paths: Paths) -> Iterator[Path]:
     """Fresh keyring: no old signatures merge into the exported key and neither secret key nor cached passphrase
     stay behind (e.g. on persistent self-hosted runners). Removed when the block is left, also on errors and
-    signals (see ``__main__``); a signal arriving during the removal is delivered after it."""
+    signals (see ``__main__``); a signal arriving during the removal is delivered after it. A signal arriving before
+    the removal defers signals (its SystemExit) does not skip the removal: it is retried, then the exit is raised."""
     home = paths.gnupg
     os.environ["GNUPGHOME"] = str(home)
+    # set here, not in the finally: there its try is the first statement, no signal window before it
+    cleaned = False
     try:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         home.chmod(0o700)
@@ -29,8 +32,17 @@ def home(paths: Paths) -> Iterator[Path]:
         (home / "gpg-agent.conf").write_text(f"allow-preset-passphrase\npinentry-program {false}\n", encoding="utf-8")
         yield home
     finally:
-        with proc.signals_deferred():
-            _cleanup(home)
+        try:
+            with proc.signals_deferred():
+                _cleanup(home)
+                cleaned = True
+        except BaseException:
+            # e.g. the SystemExit of __main__._on_signal for a signal arriving before signals_deferred installed its
+            # handlers. This retry cannot be interrupted: _on_signal ignores further signals. Not repeated if only the
+            # signal deferred during the removal is raised after it.
+            if not cleaned:
+                _cleanup(home)
+            raise
 
 
 def _cleanup(home: Path) -> None:

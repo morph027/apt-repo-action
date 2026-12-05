@@ -35,3 +35,162 @@ jobs:
       - name: Run tests (pytest)
         # CI=true (set by GitHub): a missing tool fails the tests instead of skipping them
         run: mise run test
+
+  # the composite action itself (uses: ./) on the supported runners: create a repo, import it, install from it
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu-22.04 is not supported: the reprepro repo the action installs from has no jammy
+        os: [ubuntu-24.04, ubuntu-26.04]
+        signed: [true, false]
+    name: action ${{ matrix.os }} signed=${{ matrix.signed }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      # run 1 and run 2 repos are served side by side
+      PORT1: 8001
+      PORT2: 8002
+    defaults:
+      run:
+        # with pipefail
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Generate a signing key
+        id: key
+        if: matrix.signed
+        # generated in the job, not a secret: works for pull requests from forks too. Deliberately public: it shows up
+        # in the logs (step inputs and env), fine for a key that expires in a day and only signs a localhost repo,
+        # never do this with a real key (use a secret)
+        run: |
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          gpg --batch --passphrase '' --quick-gen-key "apt-repo-action CI <ci@example.invalid>" ed25519 sign 1d
+          # multiline output, a random delimiter cannot appear in the armored key
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "key<<${delimiter}"
+            gpg --batch --armor --export-secret-keys
+            echo "${delimiter}"
+          } >> "${GITHUB_OUTPUT}"
+          gpgconf --kill all
+          rm -rf "${GNUPGHOME}"
+      - name: Build test packages
+        run: |
+          build() { # dir name version arch
+            d="$(mktemp -d)"
+            mkdir -p "${d}/DEBIAN" "${d}/usr/share/doc/${2}" "${1}"
+            printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: Test <test@example.invalid>\nSection: misc\nPriority: optional\nDescription: apt-repo-action test package\n' \
+              "${2}" "${3}" "${4}" > "${d}/DEBIAN/control"
+            echo "${2} ${3}" > "${d}/usr/share/doc/${2}/README"
+            dpkg-deb --root-owner-group --build "${d}" "${1}/${2}_${3}_${4}.deb"
+          }
+          build run1 hello-v4 1.0 all
+          build run1 hello-v4-arch 1.0 amd64
+          build run2 hello-v4 1.1 all
+
+      # run 1: fresh repo, nothing to import (first run)
+      - name: Run 1 - create repo
+        id: run1
+        uses: ./
+        with:
+          repo-name: v4test
+          scan-dir: run1
+          # empty if unsigned (the key step is skipped)
+          signing-key: ${{ steps.key.outputs.key }}
+          allow-unsigned: ${{ !matrix.signed }}
+      - name: Run 1 - check outputs and serve repo
+        env:
+          DIR: ${{ steps.run1.outputs.dir }}
+          KEYRING: ${{ steps.run1.outputs.keyring }}
+          CODENAME: ${{ steps.run1.outputs.codename }}
+          COMPONENTS: ${{ steps.run1.outputs.components }}
+          SIGNED: ${{ matrix.signed }}
+        run: |
+          set -x
+          test -d "${DIR}/dists/v4test"
+          test "${CODENAME}" = v4test
+          test "${COMPONENTS}" = main
+          if [ "${SIGNED}" = true ]; then
+            test "${KEYRING}" = v4test-keyring
+            test -s "${DIR}/gpg.key"
+            test -s "${DIR}/dists/v4test/InRelease"
+          else
+            test -z "${KEYRING}"
+          fi
+          find "${DIR}" -type f | sort
+          nohup python3 -m http.server "${PORT1}" --bind 127.0.0.1 --directory "${DIR}" > /tmp/http1.log 2>&1 &
+          curl -sf --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null "http://127.0.0.1:${PORT1}/dists/v4test/Release"
+
+      # run 2: new version, import the published repo of run 1
+      - name: Run 2 - add package, import published repo
+        id: run2
+        uses: ./
+        with:
+          repo-name: v4test
+          scan-dir: run2
+          signing-key: ${{ steps.key.outputs.key }}
+          allow-unsigned: ${{ !matrix.signed }}
+          import-from-repo-url: deb-amd64 http://127.0.0.1:${{ env.PORT1 }}/ v4test main
+          published-url: http://127.0.0.1:${{ env.PORT1 }}/
+
+      # run 3: an (apt-mirror-style) regex that matches none of the listed files fails the import
+      - name: Run 3 - non-matching regex must fail
+        id: run3
+        continue-on-error: true
+        uses: ./
+        with:
+          repo-name: v4test
+          scan-dir: run2
+          signing-key: ${{ steps.key.outputs.key }}
+          allow-unsigned: ${{ !matrix.signed }}
+          import-from-repo-url: deb-amd64 http://127.0.0.1:${{ env.PORT1 }}/ v4test main
+          import-from-repo-regex: '^/.*/pool/.*\.deb$'
+      - name: Run 3 - check failure
+        env:
+          OUTCOME: ${{ steps.run3.outcome }}
+          # the repo step does not run after a failed import: no repo dir, i.e. the import failed, not a later step
+          DIR: ${{ steps.run3.outputs.dir }}
+        run: |
+          test "${OUTCOME}" = failure
+          test -z "${DIR}"
+
+      - name: Install from run 2 repo with apt
+        env:
+          DIR: ${{ steps.run2.outputs.dir }}
+          KEYRING: ${{ steps.run2.outputs.keyring }}
+        run: |
+          set -x
+          nohup python3 -m http.server "${PORT2}" --bind 127.0.0.1 --directory "${DIR}" > /tmp/http2.log 2>&1 &
+          curl -sf --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null "http://127.0.0.1:${PORT2}/dists/v4test/Release"
+          # only this repo, the runner's sources are not needed
+          update() {
+            sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/v4test.list -o Dir::Etc::sourceparts=- \
+              -o APT::Get::List-Cleanup=0 "$@"
+          }
+          if [ -n "${KEYRING}" ]; then
+            # bootstrap key, replaced by the keyring package below
+            sudo curl -sfLo "/etc/apt/trusted.gpg.d/${KEYRING}.asc" "http://127.0.0.1:${PORT2}/gpg.key"
+            echo "deb http://127.0.0.1:${PORT2}/ v4test main" | sudo tee /etc/apt/sources.list.d/v4test.list
+          else
+            echo "deb [trusted=yes] http://127.0.0.1:${PORT2}/ v4test main" | sudo tee /etc/apt/sources.list.d/v4test.list
+          fi
+          update
+          apt-cache madison hello-v4 hello-v4-arch
+          # imported from run 1
+          apt-cache madison hello-v4 | grep ' 1\.0 '
+          apt-cache madison hello-v4-arch | grep ' 1\.0 '
+          # added in run 2
+          sudo apt-get install -y hello-v4 hello-v4-arch
+          test "$(dpkg-query -W -f "\${Version}" hello-v4)" = 1.1
+          if [ -n "${KEYRING}" ]; then
+            # the keyring package alone verifies the repo
+            sudo apt-get install -y "${KEYRING}"
+            sudo rm "/etc/apt/trusted.gpg.d/${KEYRING}.asc"
+            # a failed verification only warns and keeps the old index files: drop them, and fail on any warning
+            sudo find /var/lib/apt/lists -maxdepth 1 -name '127.0.0.1*' -delete
+            update --error-on=any
+            apt-cache madison hello-v4 | grep ' 1\.1 '
+          fi

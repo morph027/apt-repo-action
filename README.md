@@ -3,6 +3,12 @@
 Create an APT repo using [reprepro](https://manpages.debian.org/bookworm/reprepro/reprepro.1.en.html).
 Can be deployed to GH pages using [upload-pages-artifact](https://github.com/actions/upload-pages-artifact) and [deploy-pages](https://github.com/actions/deploy-pages) actions.
 
+## Supported runners
+
+ubuntu-24.04 and ubuntu-26.04, x86_64 only (the action downloads the `Linux_x86_64` build of nfpm). ubuntu-22.04 is not
+supported: the [reprepro repository](https://packaging.gitlab.io/reprepro-multiple-versions/) the action installs reprepro
+from no longer serves jammy (v3 is affected the same way).
+
 ## Breaking changes in v4
 
 - The `APT_MIRROR_BASE_PATH` environment variable was removed (it is ignored): imported packages are always downloaded into a
@@ -48,7 +54,12 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
   `UV_CACHE_DIR`/`UV_PYTHON_INSTALL_DIR` are set for the rest of the job. It needs Python 3.14: ubuntu-26.04 has it as the
   system Python, on runners without it (e.g. ubuntu-24.04) uv downloads a managed CPython. setup-uv caches it on
   GitHub-hosted runners, except for release, tag, `pull_request_target` and `workflow_run` events, where it is
-  downloaded on every run. Self-hosted runners without Python 3.14 need network access to download it.
+  downloaded on every run. Self-hosted runners without Python 3.14 need network access to download it. python-debian (the
+  action's only dependency) is downloaded whenever setup-uv's cache is cold or disabled (e.g. on every run of the
+  [Usage Example](#usage-example), it runs on release), always from the URL pinned in `uv.lock`
+  (`files.pythonhosted.org`, directly or via `HTTPS_PROXY`): index or mirror settings (`UV_INDEX`, `UV_INDEX_URL`,
+  `UV_EXTRA_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_FIND_LINKS` of the caller's job are unset, see `bin/uv-env.sh`, and
+  indexes in a `uv.toml`) do not apply.
 
 ## Inputs
 
