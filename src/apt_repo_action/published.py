@@ -1,8 +1,6 @@
 """The currently published repository (e.g. the GitHub Pages base_url): its verified package index keeps published
 packages and the keyring version consistent even without (full) import."""
 
-from __future__ import annotations
-
 import re
 import urllib.parse
 from pathlib import Path

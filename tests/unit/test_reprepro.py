@@ -1,7 +1,5 @@
 """Removal of db entries without pool file (the integration tests cover the plain case)."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

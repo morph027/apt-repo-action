@@ -1,8 +1,6 @@
 """bin/repo.sh: inputs and paths, config files, architectures, components, packages, override/section/priority,
 changed packages and outputs."""
 
-from __future__ import annotations
-
 import gzip
 import shutil
 import stat

@@ -1,7 +1,5 @@
 """Signing key handling with gpg in a fresh, temporary GNUPGHOME."""
 
-from __future__ import annotations
-
 import contextlib
 import datetime
 import os
@@ -265,7 +263,7 @@ def to_unix(y: int, mo: int, d: int, h: int = 0, mi: int = 0, s: int = 0) -> int
     """Unix time of a UTC date/time, None for impossible dates and years outside of 1-9999."""
     try:
         return int(datetime.datetime(y, mo, d, h, mi, s, tzinfo=datetime.UTC).timestamp())
-    except (ValueError, OverflowError):
+    except ValueError, OverflowError:
         return None
 
 

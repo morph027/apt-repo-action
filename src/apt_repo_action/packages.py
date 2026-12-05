@@ -1,7 +1,5 @@
 """Package selection of a run: architectures, precedence of package sources, dedup and section/priority fallbacks."""
 
-from __future__ import annotations
-
 import filecmp
 import sys
 from dataclasses import dataclass, field

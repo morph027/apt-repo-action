@@ -45,8 +45,10 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
   with a minimal environment, mostly to an empty string. Each such input gets a `Keyring metadata` warning, avoid `$` in
   them. Its nfpm config is written as JSON, so any other character is kept literally.
 - The action runs on Python via [setup-uv](https://github.com/astral-sh/setup-uv): uv 0.13.9 is put on `PATH` and
-  `UV_CACHE_DIR`/`UV_PYTHON_INSTALL_DIR` are set for the rest of the job. Self-hosted runners without Python 3.12 need network
-  access to download it.
+  `UV_CACHE_DIR`/`UV_PYTHON_INSTALL_DIR` are set for the rest of the job. It needs Python 3.14: ubuntu-26.04 has it as the
+  system Python, on runners without it (e.g. ubuntu-24.04) uv downloads a managed CPython. setup-uv caches it on
+  GitHub-hosted runners, except for release, tag, `pull_request_target` and `workflow_run` events, where it is
+  downloaded on every run. Self-hosted runners without Python 3.14 need network access to download it.
 
 ## Inputs
 
@@ -150,7 +152,7 @@ Without any of these, a rebuild replaces a published package silently.
 The action is implemented in Python (`src/apt_repo_action`), `bin/repo.sh` and `bin/import.sh` run it via
 [uv](https://docs.astral.sh/uv/) (`uv run --frozen --no-dev ... python -P -m apt_repo_action repo|import`, the `UV_*`
 variables of the caller's job that would change the project, interpreter or packages are unset, see `bin/uv-env.sh`).
-Python >= 3.12 (`.python-version`), the only runtime dependency is `python-debian` (pinned in `uv.lock`). The project is
+Python >= 3.14 (`.python-version`), the only runtime dependency is `python-debian` (pinned in `uv.lock`). The project is
 not built or installed (`tool.uv.package = false`), it runs from `src` (`PYTHONPATH`). The import downloads with Python itself,
 apt-mirror is not needed.
 
@@ -203,7 +205,7 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       artifact_id: ${{ steps.upload-artifact.outputs.artifact-id }}
       keyring: ${{ steps.create-apt-repo.outputs.keyring }}
@@ -241,7 +243,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: build
     steps:
       - name: Deploy to GitHub Pages

@@ -26,8 +26,6 @@
   home (gpg's naming ``d.<zbase32 of sha1(home)>``, checked against gpgconf), without creating it.
 """
 
-from __future__ import annotations
-
 import gzip
 import hashlib
 import re

@@ -1,7 +1,5 @@
 """bin/repo.sh: the keyring package - contents, metadata, published packages and keyring versions/epochs."""
 
-from __future__ import annotations
-
 import re
 import shutil
 

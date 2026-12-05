@@ -1,8 +1,6 @@
 """Import downloader: mirror.list parsing, the index path guard, verification of downloads and filtering (Python
 regex on the pool path) before downloading (the integration tests cover the import of a real repository)."""
 
-from __future__ import annotations
-
 import base64
 import functools
 import gzip

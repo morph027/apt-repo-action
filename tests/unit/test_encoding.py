@@ -1,7 +1,5 @@
 """Non-UTF-8 bytes in subprocess output and files are passed through unchanged, they must not fail the run."""
 
-from __future__ import annotations
-
 import shutil
 import subprocess
 import sys

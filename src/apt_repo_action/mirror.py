@@ -16,8 +16,6 @@ Everything goes into fresh temp dirs created here, nothing that existed before i
   ``<work dir>/downloads`` and moved into the import dir
 """
 
-from __future__ import annotations
-
 import os
 import re
 import shutil
@@ -427,5 +425,5 @@ def _import(import_dir: Path, work_dir: Path) -> None:
     for src in downloaded:
         # the work dir is removed afterwards, no need for a second copy
         dst = import_dir / src.name
-        shutil.move(src, dst)
+        src.move(dst)
         gha.echo(f"renamed '{src}' -> '{dst}'")

@@ -21,8 +21,6 @@ API:
 Messages (``Index.failures``, the result of ``download``) contain no passwords.
 """
 
-from __future__ import annotations
-
 import bz2
 import gzip
 import lzma

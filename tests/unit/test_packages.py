@@ -1,7 +1,5 @@
 """Origin of a kept package in the "Package not replaced" message: paths the integration tests do not reach."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from apt_repo_action import config, packages

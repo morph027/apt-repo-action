@@ -1,8 +1,6 @@
 """bin/repo.sh: signing - signing-key validation, unsigned repos, keys and passphrases, the gnupg home and
 SignWith handling of existing configs."""
 
-from __future__ import annotations
-
 import os
 import re
 import shutil

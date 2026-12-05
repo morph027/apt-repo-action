@@ -1,7 +1,5 @@
 """reprepro calls of a run: ``reprepro -b <state>/<repo> [-C <component>] ...``."""
 
-from __future__ import annotations
-
 import re
 import sys
 from collections.abc import Sequence

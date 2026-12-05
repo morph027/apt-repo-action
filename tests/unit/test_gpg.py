@@ -1,7 +1,5 @@
 """gpg colon listing decisions the integration tests do not reach."""
 
-from __future__ import annotations
-
 import os
 import signal
 from pathlib import Path

@@ -1,7 +1,5 @@
 """Create the repository: reprepro config, package selection, signing and the output dir."""
 
-from __future__ import annotations
-
 import contextlib
 import os
 import shutil
@@ -106,7 +104,7 @@ def _prepare_config(cfg: Config, paths: Paths, architectures: list[str], fingerp
         deb_override=override.name if override else None,
     )
     if override is not None:
-        shutil.copyfile(override, conf / override.name)
+        override.copy_into(conf)
 
 
 def _update_config(cfg: Config, dist_confs: list[Path], detected: list[str]) -> None:
@@ -254,7 +252,7 @@ def _publish(
     for name in ("dists", "pool"):
         shutil.copytree(repo.basedir / name, paths.repodir / name, symlinks=True, dirs_exist_ok=True)
     if cfg.signing_enabled:
-        shutil.copyfile(paths.state / "gpg.key", paths.repodir / "gpg.key")
+        (paths.state / "gpg.key").copy_into(paths.repodir)
     # See https://github.com/actions/upload-pages-artifact#example-permissions-fix-for-linux
     proc.run(["chmod", "-R", "+rX", paths.repodir])
 

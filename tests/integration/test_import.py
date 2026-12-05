@@ -1,7 +1,5 @@
 """bin/import.sh and the import -> rebuild round trip, published-url."""
 
-from __future__ import annotations
-
 import fnmatch
 import gzip
 import os

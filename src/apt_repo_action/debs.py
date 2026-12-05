@@ -1,7 +1,5 @@
 """Reading package files (.deb control fields, .dsc, checksums), deb822 parsing and Debian version comparison."""
 
-from __future__ import annotations
-
 import codecs
 import hashlib
 import os

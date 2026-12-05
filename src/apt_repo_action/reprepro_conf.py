@@ -6,8 +6,6 @@ a comment anywhere in a line and "#" lines do not end a field. Files are read wi
 LF; ``surrogateescape`` keeps arbitrary bytes.
 """
 
-from __future__ import annotations
-
 import fnmatch
 import os
 from dataclasses import dataclass, field

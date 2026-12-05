@@ -5,8 +5,6 @@ README, action.yml and the outputs written by repo.py agree, every input is used
 default, and the action installs the nfpm version of mise.toml (the tests use it).
 """
 
-from __future__ import annotations
-
 import re
 import tomllib
 from pathlib import Path
@@ -141,3 +139,17 @@ def test_readme_default_values_match_action_yml_defaults() -> None:
         assert f"| `{name}` | `false` | `{yaml_scalar(default)}` |" in README, (
             f"README default of {name} does not match {default}"
         )
+
+
+def test_reprepro_apt_cache_is_keyed_on_the_runner_distribution() -> None:
+    """reprepro is built per distribution: a cache restored on another one misses its libraries."""
+    ids = [s.get("id") for s in ACTION["runs"]["steps"]]
+    codename_step = ACTION["runs"]["steps"][ids.index("runner-codename")]
+    assert "lsb_release -sc" in codename_step["run"]
+    cache_steps = [
+        s for s in ACTION["runs"]["steps"] if s.get("uses", "").startswith("awalsh128/cache-apt-pkgs-action@")
+    ]
+    assert len(cache_steps) == 1
+    # the codename is detected before the cache step uses it
+    assert ids.index("runner-codename") < ACTION["runs"]["steps"].index(cache_steps[0])
+    assert cache_steps[0]["with"]["version"] == "${{ steps.runner-codename.outputs.codename }}"

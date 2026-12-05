@@ -86,8 +86,6 @@ Tests are isolated (own tmp dir, GNUPGHOME, ports from the OS) and run in parall
 pyproject.toml, ``-n0`` to debug with pdb or ``-s``); keep new tests free of shared state outside ``action.tmp``.
 """
 
-from __future__ import annotations
-
 from collections.abc import Iterator
 from pathlib import Path
 

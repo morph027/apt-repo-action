@@ -1,7 +1,5 @@
 """HTTP edge cases the integration tests do not reach: redirect policy, retries."""
 
-from __future__ import annotations
-
 import http.server
 import urllib.request
 from collections.abc import Callable

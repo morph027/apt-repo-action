@@ -1,7 +1,5 @@
 """End-to-end: consume the generated repos with a real apt client."""
 
-from __future__ import annotations
-
 import shutil
 from pathlib import Path
 

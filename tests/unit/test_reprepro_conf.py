@@ -1,7 +1,5 @@
 """reprepro config handling: edge cases the integration tests do not reach."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

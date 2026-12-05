@@ -1,7 +1,5 @@
 """Subprocess helpers (argument lists only, never a shell) and signal handling around cleanups."""
 
-from __future__ import annotations
-
 import contextlib
 import signal
 import subprocess

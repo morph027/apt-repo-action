@@ -1,7 +1,5 @@
 """Entry point: exit codes, error annotations and cleanup on signals."""
 
-from __future__ import annotations
-
 import os
 import signal
 import subprocess

@@ -1,7 +1,5 @@
 """Action inputs (environment variables set by action.yml) and their defaults."""
 
-from __future__ import annotations
-
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field

@@ -1,7 +1,5 @@
 """Release parsing and verified index fetching (shared by published-url and the import)."""
 
-from __future__ import annotations
-
 import bz2
 import functools
 import gzip

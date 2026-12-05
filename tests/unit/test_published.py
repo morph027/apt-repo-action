@@ -1,7 +1,5 @@
 """published-url: URL derivation, index entries and warnings the integration tests do not reach."""
 
-from __future__ import annotations
-
 import functools
 import hashlib
 import http.server

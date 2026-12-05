@@ -142,6 +142,11 @@ runs:
       uses: awalsh128/cache-apt-pkgs-action@v1.6.3
       with:
         packages: reprepro
+        # the cache key only has the requested package names and versions, not those of their dependencies (and the
+        # CPU architecture, except for x86_64):
+        # the same reprepro version is built per distribution (linked against its libgpgme), a cache restored on
+        # another distribution fails (e.g. libgpgme.so.11 missing on ubuntu-26.04)
+        version: ${{ steps.runner-codename.outputs.codename }}
     - name: Install nfpm
       uses: robinraju/release-downloader@v1.13
       with:
@@ -168,7 +173,7 @@ runs:
         cache-dependency-glob: ${{ github.action_path }}/uv.lock
         # separate from a cache of the caller's own setup-uv step
         cache-suffix: apt-repo-action
-        # the managed CPython downloaded where 3.12 is not on the runner (e.g. ubuntu-22.04)
+        # the managed CPython downloaded where 3.14 is not on the runner (e.g. ubuntu-24.04)
         cache-python: true
         # nothing to save if the job fails before the action's first uv run
         ignore-nothing-to-cache: true

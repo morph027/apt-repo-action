@@ -1,7 +1,5 @@
 """Entry point: ``python -m apt_repo_action repo|import``."""
 
-from __future__ import annotations
-
 import signal
 import sys
 import traceback

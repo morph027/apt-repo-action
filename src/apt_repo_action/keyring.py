@@ -1,7 +1,5 @@
 """The keyring package: ships the signing keys to clients."""
 
-from __future__ import annotations
-
 import json
 import os
 import re
@@ -64,7 +62,7 @@ class Decision:
 def _format_version(t: int) -> str | None:
     try:
         return gpg.format_version(t)
-    except (ValueError, OverflowError):
+    except ValueError, OverflowError:
         return None
 
 

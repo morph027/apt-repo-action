@@ -1,7 +1,5 @@
 """Keyring version decision and package config edge cases the integration tests do not reach."""
 
-from __future__ import annotations
-
 import shutil
 from pathlib import Path
 

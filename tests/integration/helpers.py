@@ -1,7 +1,5 @@
 """Helpers of the integration tests (see the conftest docstring for the API)."""
 
-from __future__ import annotations
-
 import filecmp
 import functools
 import hashlib
