@@ -37,6 +37,7 @@ def test_entries(capsys: pytest.CaptureFixture[str]) -> None:
         b"\nPackage: evil\nVersion: 1.0\nArchitecture: amd64\nSHA256: s\nFilename: ../../x.deb\n"
         b"\nPackage: badsize\nVersion: 1.0\nArchitecture: amd64\nSHA256: s\nSize: -1\nFilename: pool/b.deb\n"
         b"\nPackage: nosha\nVersion: 1.0\nArchitecture: amd64\nFilename: pool/n.deb\n"
+        b"\nArchitecture: all\nSize: 1\n"
     )
     paragraphs = debs.paragraphs(text, deb822.Packages)
     assert published.entries(paragraphs, "https://r.invalid/") == [
@@ -46,7 +47,40 @@ def test_entries(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "::warning title=Invalid index entry::evil 1.0 (amd64) in the index of https://r.invalid/ is ignored" in out
     assert "badsize 1.0 (amd64) in the index of https://r.invalid/ is ignored, its Size '-1' is no number." in out
-    assert "nosha" not in out
+    assert (
+        "::warning title=Invalid index entry::nosha 1.0 (amd64) in the index of https://r.invalid/ is ignored, it has "
+        "no SHA256." in out
+    )
+    assert "? ? (all) in the index of https://r.invalid/ is ignored, it has no Package, Version, SHA256, Filename." in (
+        out
+    )
+
+
+def test_load_warns_about_a_release_without_sha256(
+    tmp_path: Path, serve: Callable[..., http.server.ThreadingHTTPServer], capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "site"
+    (root / "dists" / "d").mkdir(parents=True)
+    (root / "dists" / "d" / "Release").write_text(
+        "Codename: d\nComponents: main\nArchitectures: amd64\nMD5Sum:\n 0123456789abcdef0123456789abcdef 0 "
+        "main/binary-amd64/Packages\n"
+    )
+    (root / "dists" / "d" / "main" / "binary-amd64").mkdir(parents=True)
+    (root / "dists" / "d" / "main" / "binary-amd64" / "Packages").write_bytes(b"")
+    httpd = serve(functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root)))
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    work = tmp_path / "work"
+    work.mkdir()
+    p = published.Published(config.load({"REPO_NAME": "r", "PUBLISHED_URL": url}), config.Paths(work, work))
+    p.load("d", [])
+    assert p.all_entries == []
+    out = capsys.readouterr().out
+    assert (
+        f"::warning title=Published repository unavailable::{url}dists/d/Release has no SHA256 field (e.g. only "
+        "MD5Sum or SHA1), its indexes cannot be verified, published packages are not checked." in out
+    )
+    # the index is not fetched
+    assert "Packages" not in out
 
 
 @pytest.mark.parametrize(

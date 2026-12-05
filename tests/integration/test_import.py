@@ -134,6 +134,17 @@ def test_filters_imported_packages_with_import_from_repo_regex(imp: Action) -> N
     assert not (import_dir() / "noarch_1.0_all.deb").exists()
 
 
+def test_fails_if_import_from_repo_regex_matches_no_listed_file(imp: Action) -> None:
+    # e.g. a v3 pattern for the apt-mirror path: the repo step would drop the previously published packages
+    imp.setenv(ALLOW_UNSIGNED="true")
+    source = serve_source_repo(imp)
+    imp.setenv(IMPORT_FROM_REPO=source.sources("amd64"), IMPORT_FROM_REPO_REGEX=r"^/.*/pool/.*\.deb$")
+    output = imp.run_import(expect=1).output
+    assert "::warning title=apt-mirror-style import-from-repo-regex::" in output
+    assert "::error title=Import failed::None of the " in output
+    assert not list(import_dir().iterdir())
+
+
 def test_fails_on_an_unreachable_repo(imp: Action, refused_port: int) -> None:
     imp.setenv(IMPORT_FROM_REPO=f"deb-amd64 http://127.0.0.1:{refused_port}/ testrepo main")
     imp.run_import(expect=1)

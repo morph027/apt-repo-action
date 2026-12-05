@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import tempfile
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -164,6 +165,8 @@ def index_files(paragraphs: list[deb822.Deb822], kind: str, uri: str, where: str
         if kind == "deb":
             if "Filename" in p:
                 add(p["Filename"], p.get("SHA256", ""), p.get("Size", ""), index.BINARY_SUFFIXES, what)
+            else:
+                invalid(what, "no Filename")
             continue
         checksums = p.get("Checksums-Sha256") or []
         # deb822.Sources: a list of {sha256, size, name} (a dict for a single-line value)
@@ -196,6 +199,8 @@ class _Importer:
         self.failures = 0
         self._releases: dict[tuple[str, str], deb822.Release | None] = {}
         self._insecure: set[str] = set()
+        # (uri, distribution) of the Releases without SHA256 already reported
+        self._no_sha256: set[tuple[str, str]] = set()
 
     def fail(self, message: str) -> None:
         """A failure: an error (the import fails), a warning with import-from-repo-failure-allow."""
@@ -260,6 +265,15 @@ class _Importer:
                 )
             release = self.release(source.uri, source.distribution)
             if release is None:
+                continue
+            if not release.get("SHA256"):
+                if (source.uri, source.distribution) not in self._no_sha256:
+                    self._no_sha256.add((source.uri, source.distribution))
+                    self.fail(
+                        f"The Release of {source.uri} {source.distribution} has no SHA256 field (e.g. only MD5Sum or "
+                        "SHA1), its indexes cannot be verified: since v4 they are verified against the SHA256 of the "
+                        "Release only."
+                    )
                 continue
             for component in source.components:
                 if source.kind == "deb-src":
@@ -332,6 +346,27 @@ def _compile_regex(pattern: str) -> re.Pattern[str]:
     return regex
 
 
+# a pool path is relative (pool/...), without the mirror host: an absolute path or a "/" before pool/ (like
+# apt-mirror's <base_path>/mirror/<host>/<path>/pool/...) usually matches nothing (but dists/<suite>/pool/... does)
+_LAYOUT_RE = re.compile(r"^\^?/|/pool/")
+
+
+def _warn_layout_regex(pattern: str, sources: list[Source]) -> None:
+    """A warning, when import-from-repo-regex matched nothing, if it looks like a path of the apt-mirror directory
+    layout of v3 (absolute, a dir before pool/ or the host of a repo). Not when something matched: a "/" before
+    pool/ is legitimate for Filenames like dists/<suite>/pool/... (e.g. Docker's repo)."""
+    # urlsplit lowercases the hostname, DNS names are case-insensitive
+    hosts = {urllib.parse.urlsplit(s.uri).hostname or "" for s in sources}
+    lowered = pattern.lower()
+    if _LAYOUT_RE.search(pattern) or any(h and (h in lowered or re.escape(h) in lowered) for h in hosts):
+        gha.warning(
+            "apt-mirror-style import-from-repo-regex",
+            f"{pattern} looks like a path of the apt-mirror directory layout (absolute, a dir before pool/ or the "
+            "repo host): since v4 it is a Python regex searched in the pool path (like "
+            "pool/main/h/hello/hello_1.0_amd64.deb).",
+        )
+
+
 def main() -> None:
     env = os.environ
     work_root = env.get("RUNNER_TEMP") or env.get("TMPDIR") or "/tmp"  # noqa: S108
@@ -357,8 +392,9 @@ def _import(import_dir: Path, work_dir: Path) -> None:
 
     importer = _Importer(work_dir, env.get("IMPORT_FROM_REPO_FAILURE_ALLOW", "").lower() == "true")
     regex = _compile_regex(env.get("IMPORT_FROM_REPO_REGEX") or DEFAULT_REGEX)
+    sources = parse_mirror_list(repos)
 
-    files = importer.files(parse_mirror_list(repos))
+    files = importer.files(sources)
     importer.stop_on_failure()
     if not files:
         if not importer.failures:
@@ -369,6 +405,16 @@ def _import(import_dir: Path, work_dir: Path) -> None:
     # filter before downloading, on the path in the repository
     wanted = [f for f in files if regex.search(f.filename)]
     gha.echo(f"{len(wanted)} of {len(files)} listed files match import-from-repo-regex {regex.pattern}")
+    if not wanted:
+        _warn_layout_regex(regex.pattern, sources)
+        # the repo step would publish a repo without the previously published packages
+        importer.fail(
+            f"None of the {len(files)} files listed in the import-from-repo-url indexes match import-from-repo-regex "
+            f"{regex.pattern} (searched in the pool path, like pool/main/h/hello/hello_1.0_amd64.deb), nothing to "
+            "import."
+        )
+        importer.stop_on_failure()
+        return
     wanted = _unique_names(wanted, importer)
     importer.stop_on_failure()
     downloaded = []

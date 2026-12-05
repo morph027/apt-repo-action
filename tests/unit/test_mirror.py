@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import http.server
 import lzma
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -109,6 +110,20 @@ def test_sources_index() -> None:
         ("http://h.invalid:8080/debian/pool/main/h/hello/hello_1.0.dsc", 10, "pool/main/h/hello/hello_1.0.dsc"),
         ("http://h.invalid:8080/debian/pool/main/h/hello/hello_1.0.tar.xz", 20, "pool/main/h/hello/hello_1.0.tar.xz"),
     ]
+
+
+def test_packages_index_without_filename(capsys: pytest.CaptureFixture[str]) -> None:
+    sha = "a" * 64
+    text = (
+        f"Package: hello\nVersion: 1.0\nFilename: pool/hello_1.0_all.deb\nSHA256: {sha}\n\n"
+        f"Package: nofile\nVersion: 2\nSHA256: {sha}\n\nPackage: empty\nVersion: 3\nFilename:\nSHA256: {sha}\n"
+    )
+    paragraphs = debs.paragraphs(text.encode(), deb822.Packages)
+    files = mirror.index_files(paragraphs, "deb", "http://h.invalid/", "Packages")
+    assert [f.filename for f in files] == ["pool/hello_1.0_all.deb"]
+    out = capsys.readouterr().out
+    assert "::warning title=Invalid index entry::nofile 2 in Packages is ignored: no Filename.\n" in out
+    assert "::warning title=Invalid index entry::empty 3 '' in Packages is ignored: empty file name.\n" in out
 
 
 # --- downloads (local HTTP server) ---
@@ -257,7 +272,13 @@ _POOL = ("pool/main/h/hello/hello_1.0_amd64.deb", "pool/main/n/noarch/noarch_1.0
     ],
 )
 def test_import_filters_before_downloading(
-    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, regex: str, kind: str, expected: list[str]
+    site: Site,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    regex: str,
+    kind: str,
+    expected: list[str],
 ) -> None:
     if kind == "deb":
         index = "".join(_deb(site.root, f, f.encode()) for f in _POOL)
@@ -276,6 +297,67 @@ def test_import_filters_before_downloading(
     assert sorted(p.name for p in import_dir.iterdir()) == expected
     # only the wanted files are downloaded
     assert sorted(h.rsplit("/", 1)[-1] for h in site.hits if h.startswith("/pool/")) == expected
+    # no match is a failure (a warning with import-from-repo-failure-allow)
+    assert ("::warning title=Import failed::None of the " in capsys.readouterr().out) == (not expected)
+
+
+@pytest.mark.parametrize(("allow", "level"), [("", "error"), ("true", "warning")])
+def test_import_without_matching_files_fails(
+    site: Site,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    allow: str,
+    level: str,
+) -> None:
+    _repo(site.root, {"main/binary-amd64/Packages": "".join(_deb(site.root, f, f.encode()) for f in _POOL).encode()})
+    repos = f"deb-amd64 {site.url} d main"
+    env = {"IMPORT_FROM_REPO_REGEX": r"_arm64\.deb$", "IMPORT_FROM_REPO_FAILURE_ALLOW": allow}
+    if level == "error":
+        with pytest.raises(gha.ActionFailed):
+            _run_import(tmp_path, monkeypatch, repos, **env)
+    else:
+        assert list(_run_import(tmp_path, monkeypatch, repos, **env).iterdir()) == []
+    out = capsys.readouterr().out
+    assert "0 of 3 listed files match import-from-repo-regex _arm64\\.deb$\n" in out
+    assert (
+        f"::{level} title=Import failed::None of the 3 files listed in the import-from-repo-url indexes match "
+        "import-from-repo-regex _arm64\\.deb$ (searched in the pool path, like pool/main/h/hello/hello_1.0_amd64.deb), "
+        "nothing to import.\n" in out
+    )
+    assert not any(h.startswith("/pool/") for h in site.hits)
+
+
+@pytest.mark.parametrize(("allow", "level"), [("", "error"), ("true", "warning")])
+def test_import_release_without_sha256_fails(
+    site: Site,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    allow: str,
+    level: str,
+) -> None:
+    packages = _deb(site.root, "pool/a_1.0_all.deb", b"a").encode()
+    (site.root / "dists/d/main/binary-amd64").mkdir(parents=True)
+    (site.root / "dists/d/main/binary-amd64/Packages").write_bytes(packages)
+    (site.root / "dists/d/Release").write_text(
+        f"Codename: d\nMD5Sum:\n {hashlib.md5(packages).hexdigest()} {len(packages)} main/binary-amd64/Packages\n"  # noqa: S324
+    )
+    repos = f"deb-amd64 {site.url} d main\ndeb-arm64 {site.url} d main"
+    if level == "error":
+        with pytest.raises(gha.ActionFailed):
+            _run_import(tmp_path, monkeypatch, repos, IMPORT_FROM_REPO_FAILURE_ALLOW=allow)
+    else:
+        assert list(_run_import(tmp_path, monkeypatch, repos, IMPORT_FROM_REPO_FAILURE_ALLOW=allow).iterdir()) == []
+    out = capsys.readouterr().out
+    message = (
+        f"::{level} title=Import failed::The Release of {site.url} d has no SHA256 field (e.g. only MD5Sum or SHA1), "
+        "its indexes cannot be verified: since v4 they are verified against the SHA256 of the Release only.\n"
+    )
+    # once per Release, not per index
+    assert out.count(message) == 1
+    assert "is not listed in the Release" not in out
+    assert site.hits == ["/dists/d/Release"]
 
 
 def test_import_invalid_regex(
@@ -307,6 +389,55 @@ def test_import_warns_about_find_style_regex(
     assert ("::warning title=find-style import-from-repo-regex::" in out) is warned
     if warned:
         assert r"since v4 it is a Python regex searched in the pool path" in out and r"_(arm64|all)\.deb$" in out
+
+
+@pytest.mark.parametrize(
+    ("regex", "filename", "warned"),
+    [
+        # matching nothing: the failure comes with the warning
+        (r"^/var/spool/apt-mirror/mirror/.*\.deb$", "pool/main/h/hello/hello_1.0_amd64.deb", True),
+        (r".*/pool/main/.*\.deb", "pool/main/h/hello/hello_1.0_amd64.deb", True),
+        (r"mirror\.example\.com/.*\.deb$", "pool/main/h/hello/hello_1.0_amd64.deb", True),
+        (r"mirror.example.com/.*\.deb$", "pool/main/h/hello/hello_1.0_amd64.deb", True),
+        # the host is case-insensitive
+        (r"MIRROR\.Example\.COM/.*\.deb$", "pool/main/h/hello/hello_1.0_amd64.deb", True),
+        # not apt-mirror-style: the failure only
+        (r"_(arm64|all)\.deb$", "pool/main/h/hello/hello_1.0_amd64.deb", False),
+        (r"^main/", "pool/main/h/hello/hello_1.0_amd64.deb", False),
+        # matching: no warning, even with a dir before pool/ (Docker-style dists/<suite>/pool/... Filenames)
+        (r"/pool/stable/.*\.deb$", "dists/bookworm/pool/stable/amd64/containerd.io_1.0_amd64.deb", False),
+        (r".*/pool/main/.*\.deb", "dists/d/pool/main/h/hello/hello_1.0_amd64.deb", False),
+        (r"^pool/main/", "pool/main/h/hello/hello_1.0_amd64.deb", False),
+        (r"^.*/hello_.*\.deb", "pool/main/h/hello/hello_1.0_amd64.deb", False),
+        (r"\.deb$", "pool/main/h/hello/hello_1.0_amd64.deb", False),
+    ],
+)
+def test_import_warns_about_apt_mirror_style_regex(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    regex: str,
+    filename: str,
+    warned: bool,
+) -> None:
+    sources = [mirror.Source("deb", ("amd64",), "https://u:p@mirror.example.com:8443/debian", "d", ("main",))]
+    file = mirror.File(f"https://mirror.example.com:8443/debian/{filename}", "0" * 64, None, filename)
+    monkeypatch.setattr(mirror, "parse_mirror_list", lambda text: sources)
+    monkeypatch.setattr(mirror._Importer, "files", lambda self, sources: [file])
+    monkeypatch.setattr(mirror._Importer, "download", lambda self, file: None)
+    repos = "deb-amd64 https://mirror.example.com/ d main"
+    matched = re.search(regex, filename) is not None
+    if matched:
+        _run_import(tmp_path, monkeypatch, repos, IMPORT_FROM_REPO_REGEX=regex)
+    else:
+        with pytest.raises(gha.ActionFailed):
+            _run_import(tmp_path, monkeypatch, repos, IMPORT_FROM_REPO_REGEX=regex)
+    out = capsys.readouterr().out
+    assert ("::warning title=apt-mirror-style import-from-repo-regex::" in out) is warned
+    # the warning only accompanies the failure
+    assert ("::error title=Import failed::None of the " in out) is not matched
+    if warned:
+        assert f"{regex} looks like a path of the apt-mirror directory layout" in out
 
 
 def test_main_uses_a_fresh_work_dir_and_removes_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

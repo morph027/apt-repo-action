@@ -45,22 +45,25 @@ class Entry(NamedTuple):
 
 
 def entries(paragraphs: list[deb822.Deb822], url: str) -> list[Entry]:
-    """The entries of the Packages paragraphs. Paragraphs without one of the fields are skipped, those with an
-    unsafe Filename or an invalid Size with a warning."""
+    """The entries of the Packages paragraphs. Paragraphs without one of the fields, with an unsafe Filename or an
+    invalid Size are skipped with a warning."""
     result = []
     for paragraph in paragraphs:
         values = tuple(paragraph.get(f) or "" for f in _FIELDS)
-        if not all(values):
-            continue
         p, v, a, sha256, filename = values
         size = paragraph.get("Size") or ""
-        problem = invalid_index_path(filename)
-        if not problem and size and not (size.isascii() and size.isdigit()):
-            problem = f"its Size {size!r} is no number"
-        elif problem:
+        missing = [f for f, value in zip(_FIELDS, values, strict=True) if not value]
+        if missing:
+            problem = f"it has no {', '.join(missing)}"
+        elif problem := invalid_index_path(filename):
             problem = f"its Filename {filename!r} is not safe: {problem}"
+        elif size and not (size.isascii() and size.isdigit()):
+            problem = f"its Size {size!r} is no number"
         if problem:
-            gha.warning("Invalid index entry", f"{p} {v} ({a}) in the index of {url} is ignored, {problem}.")
+            gha.warning(
+                "Invalid index entry",
+                f"{p or '?'} {v or '?'} ({a or '?'}) in the index of {url} is ignored, {problem}.",
+            )
             continue
         result.append(Entry(p, v, a, sha256.lower(), filename, int(size) if size else None))
     return result
@@ -158,6 +161,13 @@ class Published:
                 "Published repository unavailable",
                 f"{url}dists/{codename}/Release lists no Components or Architectures, published packages are not "
                 "checked.",
+            )
+            return
+        if not release.get("SHA256"):
+            gha.warning(
+                "Published repository unavailable",
+                f"{url}dists/{codename}/Release has no SHA256 field (e.g. only MD5Sum or SHA1), its indexes cannot be "
+                "verified, published packages are not checked.",
             )
             return
         found: list[Entry] = []

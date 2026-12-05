@@ -18,12 +18,18 @@ Can be deployed to GH pages using [upload-pages-artifact](https://github.com/act
 - `import-from-repo-regex` is a Python regular expression searched (`re.search`, not anchored) in the pool path of each file
   (`Filename` of the index, e.g. `pool/main/h/hello/hello_1.0_amd64.deb`), no longer a `find -regex` pattern matched against the
   whole apt-mirror path. Convert `\(`, `\)`, `\|` to `(`, `)`, `|` (they now match literal characters, a pattern containing them
-  gets a `find-style import-from-repo-regex` warning), e.g. `^.*_\(arm64\|all\)\.deb` becomes `_(arm64|all)\.deb$`. The
-  default (`\.deb$`, `.deb` files only) is unchanged, an invalid pattern fails the import (also with
-  `import-from-repo-failure-allow`).
+  gets a `find-style import-from-repo-regex` warning), e.g. `^.*_\(arm64\|all\)\.deb` becomes `_(arm64|all)\.deb$`. Paths
+  of the apt-mirror directory layout (absolute like `^/...`, a directory before `pool/` or the repo host) usually match
+  nothing: when such a pattern matches none of the listed files, the failure comes with an
+  `apt-mirror-style import-from-repo-regex` warning. The default (`\.deb$`, `.deb` files only) is unchanged, an invalid
+  pattern fails the import (also with `import-from-repo-failure-allow`). A pattern that matches none of the listed files
+  fails the import (a warning with `import-from-repo-failure-allow`), instead of publishing a repo without the previously
+  published packages.
 - An index (component/architecture) that is not listed in the `Release` fails the import (a warning with
   `import-from-repo-failure-allow`). `import-from-repo-failure-allow` is only enabled by `true` (case-insensitive), other
   non-empty values like `1` or `yes` no longer enable it.
+- Indexes are verified against the `SHA256` field of the `Release`: a `Release` with only `MD5Sum`/`SHA1` fails the import (a
+  warning with `import-from-repo-failure-allow`), the published index of such a `published-url` is not checked.
 - All network errors are retried (as well as HTTP 408, 429 and 5xx), `Retry-After` is honoured up to 30 seconds, at most 10
   redirects are followed.
 - `repo-name` is validated: it must not be empty, `.` or `..` and must not contain `/`, whitespace or control characters.
@@ -290,8 +296,9 @@ existing repo are downloaded before re-building the repo.
 Per distribution the `Release` (or `InRelease`) is fetched, then the `Packages`/`Sources` index of every component (and
 architecture) verified against the SHA256 of the `Release`, then the files listed in the index that match
 `import-from-repo-regex`, verified against their SHA256 and Size. Index entries with an unsafe file name (absolute, `..`, not a
-package file name, ...) are skipped with an `Invalid index entry` warning. An unreachable repo, a missing `Release`, an index
-that is not listed in the `Release` or cannot be fetched, a hash mismatch, a failed download or no packages at all fail the
+package file name, ...) or without `Filename` are skipped with an `Invalid index entry` warning. An unreachable repo, a missing
+`Release`, a `Release` without `SHA256`, an index that is not listed in the `Release` or cannot be fetched, a hash mismatch, a
+failed download, no packages at all or none matching `import-from-repo-regex` fail the
 import, with `import-from-repo-failure-allow: true` they are warnings and whatever could be downloaded is imported. Signatures are
 not verified (the import runs before the signing keys are set up, it trusts the transport, use `https://`, and the hashes of the
 `Release`); the repo step verifies the published index separately against `signing-key` (see
