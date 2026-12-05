@@ -1,6 +1,6 @@
 ---
 ci:
-  # needs mise, bats and podman, runs locally only
+  # needs mise, uv, gpg, reprepro (or podman), runs locally only
   skip:
     - mise-test
 repos:
@@ -26,11 +26,21 @@ repos:
     rev: v4.2.0
     hooks:
       - id: shfmt
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    # same version as ruff in pyproject.toml (uv.lock)
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
   - repo: local
     hooks:
       - id: mise-test
-        name: mise test (bats)
+        name: mise test (pytest)
         entry: mise test
         language: system
         pass_filenames: false
-        files: ^(.*\.(sh|bash|bats|ya?ml)|tests/bin/.*|mise\.toml|README\.md)$
+        files: |
+          (?x)^(
+            .*\.(sh|py|ya?ml)|bin/.*|tests/bin/.*|
+            \.python-version|pyproject\.toml|uv\.lock|mise\.toml|README\.md
+          )$

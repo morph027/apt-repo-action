@@ -1,0 +1,45 @@
+[project]
+name = "apt-repo-action"
+version = "0.1.0"
+description = "Create an APT repository using reprepro (GitHub Action)"
+readme = "README.md"
+authors = [
+    { name = "morph027", email = "stefan.heitmueller@gmx.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "python-debian==1.1.1",
+]
+
+[tool.uv]
+# run from src (PYTHONPATH, see bin/*.sh, pythonpath for pytest): nothing is built or installed on the runner
+package = false
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-xdist==3.8.0",
+    "pyyaml==6.0.4",
+    "ruff==0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/integration"]
+pythonpath = ["src"]
+# -n auto (pytest-xdist): tests are isolated (own tmp dirs, GNUPGHOME, free ports), -n0 to debug (pdb, -s)
+addopts = ["--strict-markers", "-n", "auto"]
+markers = [
+    "integration: end-to-end tests running bin/*.sh, gpg, reprepro, apt-get (tests/integration, set automatically)",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+# subprocess use is intentional (argument lists only, never shell=True)
+ignore = ["S603", "S607"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108"]
